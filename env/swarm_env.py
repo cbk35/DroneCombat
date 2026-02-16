@@ -8,12 +8,12 @@ from ray.rllib.env.multi_agent_env import MultiAgentEnv
 # Constants (meters, seconds)
 FIELD_SIZE = 500.0
 COMM_RANGE = 100.0
-MAX_SPEED = 10.0
+MAX_SPEED = 20.0
 TIMESTEP_SEC = 1.0
 BASE_LIFETIME_SEC = 600.0  # if drone never moves (10 minutes)
 # Collision / reward-related thresholds (meters)
 COLLISION_KILL_RADIUS = 2.0  # if drones pass within 2m of each other, both die
-COLLISION_DIST = 10.0
+COLLISION_DIST = 30.0  # gradient penalty from 20m down to 2m
 BORDER_MARGIN = 20.0
 # Flexible observation: max neighbor slots (overflow aggregated into last slot)
 MAX_NEIGHBORS_DEFAULT = 50
@@ -27,7 +27,8 @@ class DroneSwarmEnv(MultiAgentEnv):
     """
     Multi-agent drone swarm environment.
     - 500x500m field, 100m comm range, 1 second timesteps
-    - Drones choose speed (0-10 m/s) and heading
+    - Drones choose speed (0-20 m/s) and heading
+    - Energy: base cost per step; extra cost when speed > 10 m/s
     - Auto-connect when within 100m of another drone
     - Individual rewards per agent
     """
@@ -83,6 +84,12 @@ class DroneSwarmEnv(MultiAgentEnv):
         # position_tables[agent_id][other_id] = last known position (np.ndarray shape=(2,))
         self.position_tables: dict[str, dict[str, np.ndarray]] = {}
         self._step_count = 0
+        # Cumulative rewards/penalties over timesteps (per agent)
+        self._cumulative_connectivity: dict[str, float] = {}
+        self._cumulative_collision: dict[str, float] = {}
+        self._cumulative_border: dict[str, float] = {}
+        self._cumulative_total: dict[str, float] = {}
+        self._prev_num_conn: dict[str, int] = {}  # for one-time k-connectivity transition bonuses
 
     def reset(self, *, seed=None, options=None):
         super().reset(seed=seed, options=options)
@@ -110,6 +117,12 @@ class DroneSwarmEnv(MultiAgentEnv):
                     table[oid] = np.array([np.nan, np.nan], dtype=np.float32)
             self.position_tables[aid] = table
 
+        self._cumulative_connectivity = {aid: 0.0 for aid in self.agents}
+        self._cumulative_collision = {aid: 0.0 for aid in self.agents}
+        self._cumulative_border = {aid: 0.0 for aid in self.agents}
+        self._cumulative_total = {aid: 0.0 for aid in self.agents}
+        self._prev_num_conn = {aid: -1 for aid in self.agents}  # -1 = no previous step
+
         obs = self._get_obs()
         return obs, {}
 
@@ -132,20 +145,18 @@ class DroneSwarmEnv(MultiAgentEnv):
             vy = speed * np.sin(heading)
             self.velocities[aid] = np.array([vx, vy], dtype=np.float32)
 
-        # Move drones and update lifetimes with simple energy model:
-        # - 600s base lifetime if stationary (10 min)
-        # - additional 0.01s lifetime consumed per meter traveled
-        # - boundaries are walls: clamp position to [0, field_size], no bouncing
+        # Move drones and update lifetimes:
+        # - Base cost: TIMESTEP_SEC per step (no distance cost)
+        # - Extra cost when speed > 10 m/s: 0.1 sec per m/s over 10
+        # - Boundaries are walls: clamp position to [0, field_size], no bouncing
         any_dead = False
         for aid in self.agents:
-            # Once a drone is dead (lifetime <= 0), it should no longer move.
             if self.lifetimes.get(aid, 0.0) <= 0.0:
                 self.velocities[aid] = np.zeros(2, dtype=np.float32)
                 continue
 
             old_pos = self.positions[aid]
             new_pos = old_pos + self.velocities[aid] * TIMESTEP_SEC
-            # Clamp to field bounds (walls, no bounce)
             new_pos = np.clip(
                 new_pos,
                 np.array([0.0, 0.0], dtype=np.float32),
@@ -153,8 +164,10 @@ class DroneSwarmEnv(MultiAgentEnv):
             )
             self.positions[aid] = new_pos
 
-            dist_travelled = _dist(old_pos, new_pos)
-            lifetime_delta = TIMESTEP_SEC + 0.02 * dist_travelled
+            speed = float(np.linalg.norm(self.velocities[aid]))
+            lifetime_delta = TIMESTEP_SEC
+            if speed > 10.0:
+                lifetime_delta += 0.1 * (speed - 10.0)
             self.lifetimes[aid] -= lifetime_delta
             if self.lifetimes[aid] <= 0.0:
                 any_dead = True
@@ -177,39 +190,61 @@ class DroneSwarmEnv(MultiAgentEnv):
 
         # Update connectivity and propagate position tables:
         # - Direct neighbors learn each other's current positions.
-        # - They also exchange their position tables for non-connected nodes.
+        # - Each drone acquires its connected neighbors' full neighbor list and merges:
+        #   - Expands its list with new drones it learns about
+        #   - Gets current info about once-disconnected drones (from neighbor who may be connected)
+        # - Neighbors' neighbors are always added/updated as disconnected (we're not in range of them)
+        # - Dead drones cannot communicate: exclude pairs where either is dead.
         connected_pairs: list[tuple[str, str]] = []
         for i, aid in enumerate(self.agents):
             for j, oid in enumerate(self.agents):
                 if i >= j:
                     continue
+                if self.lifetimes.get(aid, 0.0) <= 0.0 or self.lifetimes.get(oid, 0.0) <= 0.0:
+                    continue  # dead drones do not participate in comms
                 if _dist(self.positions[aid], self.positions[oid]) <= self.comm_range:
                     connected_pairs.append((aid, oid))
 
-        # For each connected pair, update knowledge tables
+        # For each connected pair: update direct positions, then exchange full neighbor lists
         for a, b in connected_pairs:
             # Direct neighbor: update each other's entry with ground-truth position
             self.position_tables[a][b] = self.positions[b].copy()
             self.position_tables[b][a] = self.positions[a].copy()
 
-            # Exchange indirect knowledge: learn about nodes not currently connected
+            # Exchange full neighbor lists: expand or get current info; neighbors' neighbors = disconnected
             for k in self.agents:
                 if k == a or k == b:
                     continue
                 pos_a_k = self.position_tables[a][k]
                 pos_b_k = self.position_tables[b][k]
-                # If one agent has a known position (not NaN) and the other doesn't, copy it
-                if np.isnan(pos_a_k).any() and not np.isnan(pos_b_k).any():
-                    self.position_tables[a][k] = pos_b_k.copy()
-                elif np.isnan(pos_b_k).any() and not np.isnan(pos_a_k).any():
-                    self.position_tables[b][k] = pos_a_k.copy()
+                if not np.isnan(pos_b_k).any():
+                    self.position_tables[a][k] = pos_b_k.copy()  # A learns/updates from B
+                if not np.isnan(pos_a_k).any():
+                    self.position_tables[b][k] = pos_a_k.copy()  # B learns/updates from A
 
         obs = self._get_obs()
-        rewards = self._compute_rewards()
-        # Episode ends on first drone death or when max steps reached
-        terminateds = {"__all__": any_dead or self._step_count >= self.max_steps}
+        rewards, components = self._compute_rewards()
+
+        # Update cumulative rewards/penalties over timesteps
+        for aid in self.agents:
+            conn, coll, bord = components.get(aid, (0.0, 0.0, 0.0))
+            self._cumulative_connectivity[aid] = self._cumulative_connectivity.get(aid, 0.0) + conn
+            self._cumulative_collision[aid] = self._cumulative_collision.get(aid, 0.0) + coll
+            self._cumulative_border[aid] = self._cumulative_border.get(aid, 0.0) + bord
+            self._cumulative_total[aid] = self._cumulative_total.get(aid, 0.0) + rewards.get(aid, 0.0)
+
+        num_active = sum(1 for aid in self.agents if self.lifetimes.get(aid, 0.0) > 0.0)
+        terminateds = {"__all__": num_active == 0 or self._step_count >= self.max_steps}
         truncateds = {"__all__": False}
-        infos = {aid: {} for aid in self.agents}
+        infos = {
+            aid: {
+                "cumulative_connectivity": self._cumulative_connectivity.get(aid, 0.0),
+                "cumulative_collision": self._cumulative_collision.get(aid, 0.0),
+                "cumulative_border": self._cumulative_border.get(aid, 0.0),
+                "cumulative_total": self._cumulative_total.get(aid, 0.0),
+            }
+            for aid in self.agents
+        }
 
         return obs, rewards, terminateds, truncateds, infos
 
@@ -217,10 +252,16 @@ class DroneSwarmEnv(MultiAgentEnv):
         """
         Per-drone flexible observation:
         - own: [x, y, vx, vy, norm_energy, 0] (normalized)
-        - neighbors: (max_neighbors+1, 4) - nearest K slots + overflow aggregate slot
+        - neighbors: full list of all other drones (alive), ordered by id.
+          Each slot: [rel_x, rel_y, connected, id_norm]
+          - rel_x, rel_y: relative position (last known if disconnected, real if connected)
+          - connected: 1 if in range, 0 if disconnected (we keep id and last known position)
+          - id_norm: normalized agent id for identity
         - mask: 1 for real slots, 0 for pad
+        Updated every step. Disconnected drones retain id and last known position.
         """
         num_slots = self.max_neighbors + 1
+        n_agents = len(self.agents)
         out: dict[str, dict] = {}
 
         for aid in self.agents:
@@ -228,7 +269,7 @@ class DroneSwarmEnv(MultiAgentEnv):
             vel = self.velocities[aid]
             table = self.position_tables.get(aid, {})
 
-            # Own state: position, velocity, energy (no agent-id for variable swarm size)
+            # Own state: position, velocity, energy
             remaining_energy = max(self.lifetimes.get(aid, 0.0), 0.0)
             norm_energy = min(1.0, remaining_energy / self.base_lifetime_sec)
             px = float(np.clip(pos[0], 0.0, self.field_size)) / self.field_size
@@ -237,55 +278,42 @@ class DroneSwarmEnv(MultiAgentEnv):
             vy = float(np.clip(vel[1], -self.max_speed, self.max_speed)) / self.max_speed
             own = np.array([px, py, vx, vy, norm_energy, 0.0], dtype=np.float32)
 
-            # Build neighbor list: (distance, rel_x, rel_y, connected, known) for sorting
-            neighbors_list: list[tuple[float, float, float, float, float]] = []
-            for oid in self.agents:
+            # Full neighbor list: all other drones (alive), with id, last known position, connected status
+            # Order: by id (drone_0, drone_1, ...) for consistent indexing
+            neighbors_list: list[tuple[float, float, float, float]] = []
+            for oid in sorted(self.agents):
                 if oid == aid:
                     continue
                 if self.lifetimes.get(oid, 0.0) <= 0.0:
                     continue  # skip dead drones
                 d = _dist(pos, self.positions[oid])
-                known_pos = table.get(oid, np.array([np.nan, np.nan], dtype=np.float32))
-                kx, ky = float(known_pos[0]), float(known_pos[1])
-                known_flag = 0.0 if np.isnan(kx) or np.isnan(ky) else 1.0
-                connected_flag = 1.0 if d <= self.comm_range else 0.0
-                if known_flag == 1.0:
+                connected = 1.0 if d <= self.comm_range else 0.0
+                # id_norm: unique identity, normalized to [0,1)
+                oid_num = int(oid.split("_")[1]) if "_" in oid else 0
+                id_norm = float(oid_num) / max(1, n_agents)
+                # Position: real if connected, last known from table if disconnected
+                if connected:
+                    kx, ky = self.positions[oid][0], self.positions[oid][1]
+                else:
+                    known_pos = table.get(oid, np.array([np.nan, np.nan], dtype=np.float32))
+                    kx, ky = float(known_pos[0]), float(known_pos[1])
+                if np.isnan(kx) or np.isnan(ky):
+                    rel_x, rel_y = 0.0, 0.0
+                else:
                     rel_x = (float(np.clip(kx, 0.0, self.field_size)) - pos[0]) / self.comm_range
                     rel_y = (float(np.clip(ky, 0.0, self.field_size)) - pos[1]) / self.comm_range
-                else:
-                    rel_x, rel_y = 0.0, 0.0
                 rel_x = np.clip(rel_x, -1.0, 1.0)
                 rel_y = np.clip(rel_y, -1.0, 1.0)
-                neighbors_list.append((d, rel_x, rel_y, connected_flag, known_flag))
+                neighbors_list.append((rel_x, rel_y, connected, id_norm))
 
-            neighbors_list.sort(key=lambda x: x[0])  # sort by distance
-            neighbors_list = [(rx, ry, conn, known) for _, rx, ry, conn, known in neighbors_list]
-
-            # Fill slots: first K individual, overflow aggregated into slot K
+            # Fill slots: [rel_x, rel_y, connected, id_norm]
             neighbors_arr = np.zeros((num_slots, 4), dtype=np.float32)
             mask_arr = np.zeros(num_slots, dtype=np.float32)
-
-            if len(neighbors_list) <= self.max_neighbors:
-                for i, (rx, ry, conn, known) in enumerate(neighbors_list):
-                    neighbors_arr[i] = [rx, ry, conn, known]
-                    mask_arr[i] = 1.0
-            else:
-                for i in range(self.max_neighbors):
-                    rx, ry, conn, known = neighbors_list[i]
-                    neighbors_arr[i] = [rx, ry, conn, known]
-                    mask_arr[i] = 1.0
-                # Overflow aggregate: mean rel position, 1.0 for "has more", count norm
-                extra = neighbors_list[self.max_neighbors:]
-                mean_rx = sum(x[0] for x in extra) / len(extra)
-                mean_ry = sum(x[1] for x in extra) / len(extra)
-                count_norm = min(1.0, len(extra) / self.max_neighbors)
-                neighbors_arr[self.max_neighbors] = [
-                    np.clip(mean_rx, -1.0, 1.0),
-                    np.clip(mean_ry, -1.0, 1.0),
-                    1.0,
-                    count_norm,
-                ]
-                mask_arr[self.max_neighbors] = 1.0
+            for i, (rx, ry, conn, id_n) in enumerate(neighbors_list):
+                if i >= num_slots:
+                    break
+                neighbors_arr[i] = [rx, ry, conn, id_n]
+                mask_arr[i] = 1.0
 
             out[aid] = {
                 "own": np.clip(own, -1.0, 1.0),
@@ -294,26 +322,28 @@ class DroneSwarmEnv(MultiAgentEnv):
             }
         return out
 
-    def _compute_rewards(self) -> dict:
+    # One-time bonuses for k-connectivity transitions (large)
+    K_GAIN_BONUS = 50.0
+    K_LOSS_PENALTY = -50.0
+
+    def _compute_rewards(self) -> tuple[dict[str, float], dict[str, tuple[float, float, float]]]:
         """
-        Reward shaping goals:
-        - Encourage establishing and maintaining connectivity (per-agent).
-        - Penalize potential collisions (too close to another drone).
-        - Penalize hugging the borders of the field.
+        Reward shaping:
+        - Reduced per-timestep connectivity rewards/penalties.
+        - If moving: no penalty for <k connectivity (encourages seeking connections).
+        - One-time large bonus when gaining k connectivity; large penalty when losing it.
+        - Collision and border penalties unchanged.
         """
         rewards: dict[str, float] = {}
+        components: dict[str, tuple[float, float, float]] = {}
+        k = max(1, int(self.k_connectivity))
 
         for aid in self.agents:
             pos = self.positions[aid]
 
-            # Count neighbors within comm range (connectivity)
             num_conn = 0
-            min_dist_to_any = float("inf")
             min_dist_to_border = min(
-                pos[0],  # left
-                self.field_size - pos[0],  # right
-                pos[1],  # bottom
-                self.field_size - pos[1],  # top
+                pos[0], self.field_size - pos[0], pos[1], self.field_size - pos[1]
             )
 
             collision_penalty = 0.0
@@ -321,42 +351,49 @@ class DroneSwarmEnv(MultiAgentEnv):
                 if oid == aid:
                     continue
                 d = _dist(pos, self.positions[oid])
-                min_dist_to_any = min(min_dist_to_any, d)
                 if d <= self.comm_range:
                     num_conn += 1
-                # Gradient collision penalty: linear from 0 at COLLISION_DIST to -5.0 at COLLISION_KILL_RADIUS
                 if d < COLLISION_DIST:
                     frac = (COLLISION_DIST - d) / (COLLISION_DIST - COLLISION_KILL_RADIUS)
                     collision_penalty -= 5.0 * frac
 
-            # Base connectivity reward:
-            # - Penalty when below k neighbors (negative connectivity bonus)
-            # - Reward for reaching at least k neighbors
-            # - Extra reward for up to k+1 neighbors
-            # - No reward if more than k+1 (discourages overcrowding)
-            k = max(1, int(self.k_connectivity))
+            # Further reduced per-timestep connectivity rewards
+            # If moving: no penalty for <k connectivity; small bonus to encourage seeking connections
+            prev = self._prev_num_conn.get(aid, -1)
+            speed = float(np.linalg.norm(self.velocities.get(aid, np.zeros(2))))
+            is_moving = speed > 0.1
             if num_conn < k:
-                connectivity_reward = -1.0 * (k - num_conn)
-            elif num_conn > k + 1:
+                if is_moving:
+                    connectivity_reward = 0.05  # small bonus for moving to seek connections
+                else:
+                    connectivity_reward = -0.15 * (k - num_conn)
+            elif num_conn > k + 2:
                 connectivity_reward = 0.0
+            elif num_conn == k:
+                connectivity_reward = 0.1
+            elif num_conn == k + 1:
+                connectivity_reward = 0.15
             else:
-                connectivity_fraction = min(num_conn / k, 1.0)
-                connectivity_reward = 2.5 * connectivity_fraction + 0.5 * max(
-                    0, num_conn - k
-                )
+                connectivity_reward = 0.05
 
-            # Border penalty: discourage staying near field edges
+            # One-time bonus when gaining k connectivity
+            if prev >= 0 and prev < k and num_conn >= k:
+                connectivity_reward += self.K_GAIN_BONUS
+            # One-time penalty when losing k connectivity
+            if prev >= 0 and prev >= k and num_conn < k:
+                connectivity_reward += self.K_LOSS_PENALTY
+
+            self._prev_num_conn[aid] = num_conn
+
             border_penalty = 0.0
             if min_dist_to_border < BORDER_MARGIN:
                 border_penalty -= 18.0 * (BORDER_MARGIN - min_dist_to_border) / BORDER_MARGIN
 
-            # Small survival bonus so rewards are non-zero and policy gets signal
-            survival_bonus = 0.02
-            rewards[aid] = (
-                connectivity_reward + collision_penalty + border_penalty + survival_bonus
-            )
+            total = connectivity_reward + collision_penalty + border_penalty
+            rewards[aid] = total
+            components[aid] = (connectivity_reward, collision_penalty, border_penalty)
 
-        return rewards
+        return rewards, components
 
     def get_state_for_viz(self) -> dict:
         """Return positions, connections, and graph-level stats for visualization."""
@@ -422,14 +459,18 @@ class DroneSwarmEnv(MultiAgentEnv):
             aid: max(0.0, self.lifetimes.get(aid, 0.0) / self.base_lifetime_sec)
             for aid in self.agents
         }
-        # Per-drone reward and neighbor count for tooltips
-        rewards = self._compute_rewards()
+        # Per-drone reward (per-step) and cumulative breakdown for tooltips
+        rewards, _ = self._compute_rewards()
         neighbors = {aid: len(adjacency.get(aid, set())) for aid in self.agents}
 
         return {
             "positions": positions,
             "energy": energy,
             "rewards": rewards,
+            "cumulative_connectivity": dict(self._cumulative_connectivity),
+            "cumulative_collision": dict(self._cumulative_collision),
+            "cumulative_border": dict(self._cumulative_border),
+            "cumulative_total": dict(self._cumulative_total),
             "neighbors": neighbors,
             "connections": connections,
             "step": self._step_count,

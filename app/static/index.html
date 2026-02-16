@@ -297,16 +297,21 @@
         const prevStateRef = useRef(null);
         const lastStateRef = useRef(null);
         const socketRef = useRef(null);
+        const simSpeedRef = useRef(1);
         const [trainStatus, setTrainStatus] = useState("Idle");
         const [simStatus, setSimStatus] = useState("Set params and click Create Simulation");
         const [trainInfo, setTrainInfo] = useState(null);
         const [trainState, setTrainState] = useState({
           status: "paused",
+          train_mode: "evolutionary",
           episode_reward_mean: 0,
           timesteps_total: 0,
           episodes_total: 0,
+          iteration: 0,
+          training_elapsed_seconds: 0,
           device: "—",
         });
+        const [trainMode, setTrainMode] = useState("evolutionary");
         const [testStats, setTestStats] = useState(null);
         const [testOrigin, setTestOrigin] = useState(null);
         const [lastState, setLastState] = useState(null);
@@ -314,6 +319,7 @@
         const [simSteps, setSimSteps] = useState(2000);
         const [simDrones, setSimDrones] = useState(8);
         const [simBattery, setSimBattery] = useState(600);
+        const [simSpeed, setSimSpeed] = useState(1);
         const [testPaused, setTestPaused] = useState(false);
         const [draggingId, setDraggingId] = useState(null);
         const [hoveredDroneId, setHoveredDroneId] = useState(null);
@@ -330,6 +336,13 @@
         }, [trainState.status]);
 
         useEffect(() => {
+          fetch("/train/config")
+            .then((r) => r.json())
+            .then((d) => setTrainMode(d.train_mode || "evolutionary"))
+            .catch(() => {});
+        }, []);
+
+        useEffect(() => {
           const socket = io();
           socketRef.current = socket;
 
@@ -341,9 +354,12 @@
             const nextStatus = data.status || "training";
             setTrainState({
               status: nextStatus,
+              train_mode: data.train_mode ?? "evolutionary",
               episode_reward_mean: data.episode_reward_mean ?? 0,
               timesteps_total: data.timesteps_total ?? 0,
               episodes_total: data.episodes_total ?? 0,
+              iteration: data.iteration ?? 0,
+              training_elapsed_seconds: data.training_elapsed_seconds ?? 0,
               device: data.device ?? "—",
             });
 
@@ -382,6 +398,7 @@
               step: state.step,
               step_reward_mean: state.step_reward_mean,
               sim_reward_mean: state.sim_reward_mean,
+              cumulative_total_mean: state.cumulative_total_mean,
             });
             // Also pick up origin training stats if present
             if (
@@ -423,6 +440,20 @@
         useEffect(() => {
           lastStateRef.current = lastState;
         }, [lastState]);
+
+        // Emit speed periodically when sim is running so server always has latest (real-time)
+        simSpeedRef.current = simSpeed;
+        useEffect(() => {
+          if (!testRunning) return;
+          const emitSpeed = () => {
+            if (socketRef.current?.connected) {
+              socketRef.current.emit("test_set_speed", { speed: simSpeedRef.current });
+            }
+          };
+          emitSpeed(); // emit immediately
+          const id = setInterval(emitSpeed, 50);
+          return () => clearInterval(id);
+        }, [testRunning]);
 
         // Responsive canvas: keep it square, max ~640px, adapt to wrapper width
         useEffect(() => {
@@ -622,7 +653,11 @@
             await fetch("/train/stop", { method: "POST" });
           } else {
             setTrainStatus("Starting training...");
-            await fetch("/train/start", { method: "POST" });
+            await fetch("/train/start", {
+              method: "POST",
+              headers: { "Content-Type": "application/json" },
+              body: JSON.stringify({ train_mode: trainMode }),
+            });
           }
         };
 
@@ -712,7 +747,7 @@
           await fetch("/test/run", {
             method: "POST",
             headers: { "Content-Type": "application/json" },
-            body: JSON.stringify({ steps: simSteps, num_agents: simDrones, base_lifetime_sec: simBattery, positions: lastState.positions }),
+            body: JSON.stringify({ steps: simSteps, num_agents: simDrones, base_lifetime_sec: simBattery, speed: simSpeed, positions: lastState.positions }),
           });
         };
 
@@ -773,7 +808,13 @@
                 <div>
                   <div className="title">Training Status</div>
                   <div className="subtitle">
-                    RLlib PPO · shared policy across drones · {trainState.device}
+                    {trainState.train_mode === "rllib"
+                      ? "RLlib PPO · shared policy across drones"
+                      : trainState.train_mode === "evolutionary_shared"
+                        ? "Evolutionary (shared) · population of policies · all drones same policy per episode"
+                        : "Evolutionary · per-drone policies · replicate top reward"}
+                    {" · "}
+                    {trainState.device}
                   </div>
                 </div>
                 <div className="pill">
@@ -784,11 +825,45 @@
               </div>
 
               <div className="controls">
+                <select
+                  value={trainMode}
+                  onChange={(e) => {
+                    const m = e.target.value;
+                    setTrainMode(m);
+                    fetch("/train/config", {
+                      method: "POST",
+                      headers: { "Content-Type": "application/json" },
+                      body: JSON.stringify({ train_mode: m }),
+                    }).catch(() => {});
+                  }}
+                  disabled={trainState.status === "training"}
+                  style={{
+                    padding: "6px 10px",
+                    borderRadius: "6px",
+                    fontSize: "13px",
+                    cursor: trainState.status === "training" ? "not-allowed" : "pointer",
+                  }}
+                >
+                  <option value="evolutionary">Evolutionary (per-drone, replicate top)</option>
+                  <option value="evolutionary_shared">Evolutionary (shared policy)</option>
+                  <option value="rllib">RLlib PPO (shared policy)</option>
+                </select>
                 <button className="btn-primary" onClick={handleToggleTrain}>
                   {trainState.status === "training"
                     ? "⏸ Pause Training"
                     : "▶ Start Training"}
                 </button>
+                {trainState.status === "training" && (
+                  <button
+                    className="btn-outline"
+                    onClick={async () => {
+                      setTrainStatus("Cancelling training...");
+                      await fetch("/train/stop", { method: "POST" });
+                    }}
+                  >
+                    Cancel Training
+                  </button>
+                )}
                 <button className="btn-outline" onClick={handleTakeSnapshot}>
                   Take Snapshot for Test
                 </button>
@@ -817,7 +892,14 @@
                 <div>{connected ? (trainState.status === "training" ? "Training" + ".".repeat(trainingDotCount + 1) : trainStatus) : "Disconnected"}</div>
                 <div>
                   {connected
-                    ? `Episodes: ${trainState.episodes_total} · Timesteps: ${trainState.timesteps_total} · Mean reward: ${trainState.episode_reward_mean.toFixed(2)}`
+                    ? (() => {
+                        const s = trainState.training_elapsed_seconds ?? 0;
+                        const fmt = (n) => String(Math.floor(n)).padStart(2, "0");
+                        const timeStr = s >= 3600
+                          ? `${Math.floor(s / 3600)}:${fmt((s % 3600) / 60)}:${fmt(s % 60)}`
+                          : `${Math.floor(s / 60)}:${fmt(s % 60)}`;
+                        return `Iter: ${trainState.iteration ?? 0} · Time: ${timeStr} · Episodes: ${trainState.episodes_total} · Timesteps: ${trainState.timesteps_total} · Reward: ${trainState.episode_reward_mean.toFixed(2)}`;
+                      })()
                     : "Reconnect to see training status"}
                 </div>
               </div>
@@ -858,36 +940,61 @@
                   Steps:
                   <input
                     type="number"
+                    disabled={testRunning}
                     min={100}
                     max={10000}
                     step={100}
                     value={simSteps}
                     onChange={(e) => setSimSteps(Math.max(100, Math.min(10000, Number(e.target.value) || 2000)))}
-                    style={{ width: "72px", padding: "4px 8px", borderRadius: "6px", border: "1px solid #cbd5e1", fontSize: "0.85rem" }}
+                    style={{ width: "72px", padding: "4px 8px", borderRadius: "6px", border: "1px solid #cbd5e1", fontSize: "0.85rem", opacity: testRunning ? 0.6 : 1, cursor: testRunning ? "not-allowed" : "text" }}
                   />
                 </label>
                 <label style={{ display: "flex", alignItems: "center", gap: "6px", fontSize: "0.85rem", color: "#4b5563" }}>
                   Drones:
                   <input
                     type="number"
+                    disabled={testRunning}
                     min={2}
                     max={50}
                     value={simDrones}
                     onChange={(e) => setSimDrones(Math.max(2, Math.min(50, Number(e.target.value) || 10)))}
-                    style={{ width: "52px", padding: "4px 8px", borderRadius: "6px", border: "1px solid #cbd5e1", fontSize: "0.85rem" }}
+                    style={{ width: "52px", padding: "4px 8px", borderRadius: "6px", border: "1px solid #cbd5e1", fontSize: "0.85rem", opacity: testRunning ? 0.6 : 1, cursor: testRunning ? "not-allowed" : "text" }}
                   />
                 </label>
                 <label style={{ display: "flex", alignItems: "center", gap: "6px", fontSize: "0.85rem", color: "#4b5563" }}>
                   Battery (s):
                   <input
                     type="number"
+                    disabled={testRunning}
                     min={60}
                     max={2000}
                     step={60}
                     value={simBattery}
                     onChange={(e) => setSimBattery(Math.max(60, Math.min(2000, Number(e.target.value) || 600)))}
-                    style={{ width: "68px", padding: "4px 8px", borderRadius: "6px", border: "1px solid #cbd5e1", fontSize: "0.85rem" }}
+                    style={{ width: "68px", padding: "4px 8px", borderRadius: "6px", border: "1px solid #cbd5e1", fontSize: "0.85rem", opacity: testRunning ? 0.6 : 1, cursor: testRunning ? "not-allowed" : "text" }}
                   />
+                </label>
+                <label style={{ display: "flex", alignItems: "center", gap: "6px", fontSize: "0.85rem", color: "#4b5563", minWidth: "120px" }}>
+                  Speed:
+                  <input
+                    type="range"
+                    min={0.25}
+                    max={8}
+                    step={0.25}
+                    value={simSpeed}
+                    style={{ width: "72px" }}
+                    onInput={(e) => {
+                      const v = Number(e.target.value);
+                      setSimSpeed(v);
+                      socketRef.current?.emit("test_set_speed", { speed: v });
+                    }}
+                    onChange={(e) => {
+                      const v = Number(e.target.value);
+                      setSimSpeed(v);
+                      socketRef.current?.emit("test_set_speed", { speed: v });
+                    }}
+                  />
+                  <span style={{ minWidth: "32px" }}>{simSpeed}x</span>
                 </label>
                 <button
                   className="btn-primary"
@@ -910,7 +1017,7 @@
                 <div>
                   {connected
                     ? (testStats
-                        ? `Step ${testStats.step} · Drones: ${testStats.num_drones} (alive ${testStats.num_active_drones}) · Components: ${testStats.num_components} · Conn. ratio: ${testStats.current_connectivity_ratio.toFixed(2)} · Mean reward: ${(testStats.sim_reward_mean ?? testStats.step_reward_mean ?? "—").toString()}`
+                        ? `Step ${testStats.step} · Drones: ${testStats.num_drones} (alive ${testStats.num_active_drones}) · Components: ${testStats.num_components} · Conn. ratio: ${testStats.current_connectivity_ratio.toFixed(2)} · Mean reward: ${typeof testStats.sim_reward_mean === "number" ? testStats.sim_reward_mean.toFixed(2) : (typeof testStats.step_reward_mean === "number" ? testStats.step_reward_mean.toFixed(2) : "—")} · Cumulative: ${typeof testStats.cumulative_total_mean === "number" ? testStats.cumulative_total_mean.toFixed(1) : "—"}`
                         : "No test run yet")
                     : "Reconnect to run simulations"}
                 </div>
@@ -928,7 +1035,9 @@
                   >
                     {hoveredDroneId}
                     <br />
-                    Reward: {typeof lastState.rewards?.[hoveredDroneId] === "number" ? lastState.rewards[hoveredDroneId].toFixed(3) : "—"}
+                    Reward (step): {typeof lastState.rewards?.[hoveredDroneId] === "number" ? lastState.rewards[hoveredDroneId].toFixed(3) : "—"}
+                    <br />
+                    Cumulative: conn {typeof lastState.cumulative_connectivity?.[hoveredDroneId] === "number" ? lastState.cumulative_connectivity[hoveredDroneId].toFixed(2) : "—"} · coll {typeof lastState.cumulative_collision?.[hoveredDroneId] === "number" ? lastState.cumulative_collision[hoveredDroneId].toFixed(2) : "—"} · border {typeof lastState.cumulative_border?.[hoveredDroneId] === "number" ? lastState.cumulative_border[hoveredDroneId].toFixed(2) : "—"} · total {typeof lastState.cumulative_total?.[hoveredDroneId] === "number" ? lastState.cumulative_total[hoveredDroneId].toFixed(2) : "—"}
                     <br />
                     Energy: {((lastState.energy?.[hoveredDroneId] ?? 0) * 100).toFixed(1)}%
                     <br />

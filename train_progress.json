@@ -1,1 +1,1 @@
-{"status": "training", "episodes_total": 63, "timesteps_total": 1612800, "episode_reward_mean": -4094.688836679043, "iteration": 63, "device": "NVIDIA GeForce RTX 3050 Ti Laptop GPU"}
+{"status": "training", "train_mode": "evolutionary", "episodes_total": 420, "timesteps_total": 908824, "episode_reward_mean": -4239.180176397708, "iteration": 420, "device": "NVIDIA GeForce RTX 3050 Ti Laptop GPU"}

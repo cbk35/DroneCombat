@@ -1,3 +1,4 @@
+import atexit
 import json
 import os
 import pickle
@@ -10,28 +11,46 @@ import traceback
 from typing import Dict
 
 import numpy as np
+import torch
 from flask import jsonify, request, send_file
 
 import app  # use module to access up-to-date SocketIO instance
 from env import DroneSwarmEnv
-
-from ray.rllib.algorithms.ppo import PPOConfig
-from ray.rllib.models import ModelCatalog
-from ray.rllib.policy.policy import PolicySpec
-
-from models.swarm_model import SwarmFlexModel
-
-ModelCatalog.register_custom_model("SwarmFlexModel", SwarmFlexModel)
+from env.swarm_env import (
+    BORDER_MARGIN,
+    COLLISION_DIST,
+    COLLISION_KILL_RADIUS,
+    FIELD_SIZE,
+)
+from models.drone_policy import DronePolicy
 
 # Project root for worker data files
 _PROJECT_ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 _PROGRESS_PATH = os.path.join(_PROJECT_ROOT, "train_progress.json")
 _WEIGHTS_PATH = os.path.join(_PROJECT_ROOT, "train_weights.pkl")
 _STOP_PATH = os.path.join(_PROJECT_ROOT, "train_stop.flag")
+_CONFIG_PATH = os.path.join(_PROJECT_ROOT, "train_config.json")
+
+
+def _remove_weights_on_exit():
+    """Remove weights when run.py exits so next start is fresh."""
+    if os.path.exists(_WEIGHTS_PATH):
+        try:
+            os.remove(_WEIGHTS_PATH)
+            print("[CLEANUP] Removed train_weights.pkl for fresh start", flush=True)
+        except Exception:
+            pass
+
+
+atexit.register(_remove_weights_on_exit)
+
+TRAIN_MODE_EVOLUTIONARY = "evolutionary"
+TRAIN_MODE_EVOLUTIONARY_SHARED = "evolutionary_shared"
+TRAIN_MODE_RLLIB = "rllib"
 
 
 class TrainingManager:
-    """Manage RLlib training via subprocess and test simulations."""
+    """Manage training (evolutionary or RLlib) and test simulations."""
 
     def __init__(self, num_agents: int = 8):
         self.num_agents = num_agents
@@ -43,71 +62,138 @@ class TrainingManager:
             "episodes_total": 0,
             "timesteps_total": 0,
         }
-        self._cached_weights: Dict | None = None  # for test snapshot
-        self._cached_test_algo = None  # reused for snapshot/run to avoid slow config.build()
+        self._cached_policies: Dict[str, "DronePolicy"] | None = None
+        self._cached_rllib_algo = None
         self._test_algo_warmed = False
         self._test_paused = False
         self._test_abort_requested = False
         self._test_kill_requests: list[str] = []
         self._test_kill_lock = threading.Lock()
+        self._test_speed: float = 1.0  # 0.25 to 8.0, real-time simulation speed
+        self._test_speed_lock = threading.Lock()
         self._warm_done_event = threading.Event()
-        self._warm_done_event.set()  # initially "done" (no warm in progress)
-        self._frozen_snapshot_weights: Dict | None = None  # locked when snapshot taken; used for runs/resets
+        self._warm_done_event.set()
+        self._frozen_snapshot_weights: Dict | None = None
+        self._frozen_train_mode: str | None = None  # mode of current snapshot
+        self._train_started_at: float | None = None  # time.time() when training started
 
-    def _get_test_algo_config(self, max_steps: int = 2000):
-        """Build PPO config for inference (snapshot/run). Same structure as training."""
-        # Some RLlib versions use in-place mutating config methods that return None,
-        # so avoid method-chaining and build step-by-step.
+    def get_train_mode(self) -> str:
+        """Current training mode: from config, progress, or inferred from weights. Default evolutionary."""
+        try:
+            if os.path.exists(_CONFIG_PATH):
+                with open(_CONFIG_PATH, "r") as f:
+                    cfg = json.load(f)
+                if cfg.get("train_mode") in (TRAIN_MODE_EVOLUTIONARY, TRAIN_MODE_EVOLUTIONARY_SHARED, TRAIN_MODE_RLLIB):
+                    return cfg["train_mode"]
+        except Exception:
+            pass
+        try:
+            if os.path.exists(_PROGRESS_PATH):
+                with open(_PROGRESS_PATH, "r") as f:
+                    p = json.load(f)
+                if p.get("train_mode") in (TRAIN_MODE_EVOLUTIONARY, TRAIN_MODE_EVOLUTIONARY_SHARED, TRAIN_MODE_RLLIB):
+                    return p["train_mode"]
+        except Exception:
+            pass
+        if os.path.exists(_WEIGHTS_PATH):
+            try:
+                with open(_WEIGHTS_PATH, "rb") as f:
+                    w = pickle.load(f)
+                if isinstance(w, dict):
+                    if w.get("_mode") == TRAIN_MODE_RLLIB:
+                        return TRAIN_MODE_RLLIB
+                    if w.get("_mode") == TRAIN_MODE_EVOLUTIONARY_SHARED:
+                        return TRAIN_MODE_EVOLUTIONARY_SHARED
+            except Exception:
+                pass
+        return TRAIN_MODE_EVOLUTIONARY
+
+    def set_train_mode(self, mode: str) -> None:
+        """Set training mode for next training start (saved to config)."""
+        if mode not in (TRAIN_MODE_EVOLUTIONARY, TRAIN_MODE_EVOLUTIONARY_SHARED, TRAIN_MODE_RLLIB):
+            mode = TRAIN_MODE_EVOLUTIONARY
+        with open(_CONFIG_PATH, "w") as f:
+            json.dump({"train_mode": mode}, f)
+
+    def _build_rllib_algo(self, weights: Dict):
+        """Build RLlib PPO algo for inference from weights."""
+        from ray.rllib.algorithms.ppo import PPOConfig
+        from ray.rllib.models import ModelCatalog
+        from ray.rllib.policy.policy import PolicySpec
+        from models.swarm_model import SwarmFlexModel
+
+        ModelCatalog.register_custom_model("SwarmFlexModel", SwarmFlexModel)
         config = PPOConfig()
         config.environment(
             env=DroneSwarmEnv,
-            env_config={
-                "num_agents": self.num_agents,
-                "max_steps": max_steps,
-                "max_neighbors": 50,
-            },
+            env_config={"num_agents": self.num_agents, "max_steps": 2000, "max_neighbors": 50},
             disable_env_checking=True,
         )
-        # For test/inference, keep everything local and lightweight.
-        # No remote rollout workers -> avoids Ray actor startup on each test run.
         config.rollouts(num_rollout_workers=0)
         config.framework("torch")
-        config.api_stack(
-            enable_rl_module_and_learner=False,
-            enable_env_runner_and_connector_v2=False,
-        )
-        config.training(
-            model={
-                "custom_model": "SwarmFlexModel",
-                "_disable_preprocessor_api": True,
-            },
-        )
+        config.api_stack(enable_rl_module_and_learner=False, enable_env_runner_and_connector_v2=False)
+        config.training(model={"custom_model": "SwarmFlexModel", "_disable_preprocessor_api": True})
         config.multi_agent(
             policies={"shared_policy": PolicySpec()},
             policy_mapping_fn=lambda agent_id, *args, **kwargs: "shared_policy",
         )
-        return config
+        algo = config.build()
+        rllib_w = weights.get("weights", weights) if isinstance(weights, dict) else weights
+        algo.set_weights(rllib_w)
+        return algo
 
-    def _borrow_test_algo(self, weights: Dict):
-        """Take algo from cache for run; cache ref set to None until returned."""
-        with self._lock:
-            if self._cached_test_algo is not None:
-                algo = self._cached_test_algo
-                self._cached_test_algo = None
-                algo.set_weights(weights)
-                return algo
-            print("[TEST] Building inference algo for run (cache was in use)...")
-            algo = self._get_test_algo_config(max_steps=2000).build()
-            algo.set_weights(weights)
-            return algo
+    def _build_policies_from_weights(self, weights: Dict, num_agents: int) -> Dict[str, DronePolicy]:
+        """Build policies for simulation: pick ONE policy and use it for all drones."""
+        device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
+        single_policy = DronePolicy().to(device)
+        if isinstance(weights, dict) and weights.get("_mode") == TRAIN_MODE_EVOLUTIONARY_SHARED and "policy" in weights:
+            single_policy.load_state_dict(weights["policy"])
+        else:
+            weight_ids = [k for k in weights.keys() if isinstance(k, str) and k.startswith("drone_")]
+            if not weight_ids:
+                weight_ids = [f"drone_{i}" for i in range(num_agents)]
+            src_id = weight_ids[0]
+            if src_id in weights:
+                single_policy.load_state_dict(weights[src_id])
+        return {f"drone_{i}": single_policy for i in range(num_agents)}
 
-    def _return_test_algo(self, algo) -> None:
-        """Return algo to cache after run finishes."""
+    def _borrow_test_inference(self, weights: Dict, num_agents: int, mode: str):
+        """Get inference object (policies dict or RLlib algo) for test run."""
+        if mode == TRAIN_MODE_RLLIB:
+            with self._lock:
+                if self._cached_rllib_algo is not None:
+                    algo = self._cached_rllib_algo
+                    self._cached_rllib_algo = None
+                    rllib_w = weights.get("weights", weights) if isinstance(weights, dict) else weights
+                    algo.set_weights(rllib_w)
+                    return ("rllib", algo)
+            print("[TEST] Building RLlib algo for run (cache was in use)...")
+            algo = self._build_rllib_algo(weights)
+            return ("rllib", algo)
+        else:
+            with self._lock:
+                if self._cached_policies is not None:
+                    policies = self._cached_policies
+                    self._cached_policies = None
+                    # All drones share one policy; reload from weights
+                    if isinstance(weights, dict) and weights.get("_mode") == TRAIN_MODE_EVOLUTIONARY_SHARED and "policy" in weights:
+                        next(iter(policies.values())).load_state_dict(weights["policy"])
+                    else:
+                        weight_ids = [k for k in weights.keys() if isinstance(k, str) and k.startswith("drone_")]
+                        if weight_ids and weight_ids[0] in weights:
+                            next(iter(policies.values())).load_state_dict(weights[weight_ids[0]])
+                    return ("evolutionary", policies)
+            return ("evolutionary", self._build_policies_from_weights(weights, num_agents))
+
+    def _return_test_inference(self, mode: str, obj) -> None:
         with self._lock:
-            self._cached_test_algo = algo
+            if mode == TRAIN_MODE_RLLIB:
+                self._cached_rllib_algo = obj
+            else:
+                self._cached_policies = obj
 
     def warm_test_algo_if_needed(self) -> None:
-        """Build and cache the test algo once in the background so test runs start fast."""
+        """Pre-load policies or RLlib algo in background for fast test start."""
         with self._lock:
             if self._test_algo_warmed or not self.has_trained_weights():
                 return
@@ -115,12 +201,18 @@ class TrainingManager:
 
         def _worker():
             try:
-                print("[TEST] Warming test PPO algo in background...")
                 weights = self.snapshot_weights()
-                if weights:
-                    algo = self._borrow_test_algo(weights)
-                    self._return_test_algo(algo)
-                    print("[TEST] Test PPO algo warmed and cached.")
+                mode = self.get_train_mode()
+                print(f"[TEST] Warming test {mode} in background...")
+                if mode == TRAIN_MODE_RLLIB and weights:
+                    algo = self._build_rllib_algo(weights)
+                    with self._lock:
+                        self._cached_rllib_algo = algo
+                elif mode in (TRAIN_MODE_EVOLUTIONARY, TRAIN_MODE_EVOLUTIONARY_SHARED) and weights:
+                    policies = self._build_policies_from_weights(weights, self.num_agents)
+                    with self._lock:
+                        self._cached_policies = policies
+                print("[TEST] Test inference warmed and cached.")
             except Exception as e:
                 print(f"[TEST] warm_test_algo_if_needed error: {e!r}")
             finally:
@@ -130,41 +222,48 @@ class TrainingManager:
         threading.Thread(target=_worker, daemon=True).start()
 
     def _ensure_test_algo_ready(self) -> bool:
-        """Ensure test algo is built and cached. Blocks if needed (first-time setup). Returns True if ready."""
+        """Ensure inference (policies or RLlib algo) is built and cached. Returns True if ready."""
         with self._lock:
-            if self._cached_test_algo is not None:
+            if self._cached_policies is not None or self._cached_rllib_algo is not None:
                 return True
         if not self.has_trained_weights():
             return False
-        # Warm might be in progress; wait up to 120s for it
         if self._warm_done_event.wait(timeout=120.0):
             with self._lock:
-                if self._cached_test_algo is not None:
+                if self._cached_policies is not None or self._cached_rllib_algo is not None:
                     return True
-        # Cache still empty: build synchronously (first-time or warm failed)
-        print("[TEST] Building test PPO algo (first-time setup, may take a minute)...")
+        print("[TEST] Building test inference (first-time setup)...")
         weights = self.snapshot_weights()
         if not weights:
             return False
-        algo = self._borrow_test_algo(weights)
-        self._return_test_algo(algo)
-        print("[TEST] Test PPO algo built and cached.")
+        mode = self.get_train_mode()
+        if mode == TRAIN_MODE_RLLIB:
+            with self._lock:
+                self._cached_rllib_algo = self._build_rllib_algo(weights)
+        else:
+            with self._lock:
+                self._cached_policies = self._build_policies_from_weights(weights, self.num_agents)
+        print("[TEST] Test inference built and cached.")
         return True
 
-    def start_training(self):
-        """Start training in a separate process so Ray can use full CPU."""
+    def start_training(self, mode: str | None = None):
+        """Start training in a separate process. mode: 'evolutionary', 'evolutionary_shared', or 'rllib'."""
         if self._train_running.is_set():
             print("[TRAIN] start_training: already running")
             return
 
-        # Remove stop flag from previous run
+        train_mode = (mode or self.get_train_mode())
+        if train_mode not in (TRAIN_MODE_EVOLUTIONARY, TRAIN_MODE_EVOLUTIONARY_SHARED, TRAIN_MODE_RLLIB):
+            train_mode = TRAIN_MODE_EVOLUTIONARY
+        self.set_train_mode(train_mode)
+
         if os.path.exists(_STOP_PATH):
             os.remove(_STOP_PATH)
 
-        # Reset progress file so poll thread doesn't emit stale stats from previous run
         with open(_PROGRESS_PATH, "w") as f:
             json.dump({
                 "status": "training",
+                "train_mode": train_mode,
                 "episodes_total": 0,
                 "timesteps_total": 0,
                 "episode_reward_mean": 0.0,
@@ -176,8 +275,10 @@ class TrainingManager:
         env = os.environ.copy()
         env["SWARMCON_DATA_DIR"] = _PROJECT_ROOT
         env["SWARMCON_NUM_AGENTS"] = str(self.num_agents)
+        env["SWARMCON_TRAIN_MODE"] = train_mode
 
-        print("[TRAIN] Spawning training subprocess (Ray runs in isolation)...")
+        self._train_started_at = time.time()
+        print(f"[TRAIN] Spawning training subprocess (mode={train_mode})...")
         self._train_proc = subprocess.Popen(
             [sys.executable, worker_script],
             cwd=_PROJECT_ROOT,
@@ -189,11 +290,19 @@ class TrainingManager:
 
         self._train_running.set()
 
-        # Emit immediately
         if app.socketio is not None:
             app.socketio.emit(
                 "train_status",
-                {"status": "training", "episode_reward_mean": 0.0, "timesteps_total": 0, "episodes_total": 0, "device": "—"},
+                {
+                    "status": "training",
+                    "train_mode": train_mode,
+                    "episode_reward_mean": 0.0,
+                    "timesteps_total": 0,
+                    "episodes_total": 0,
+                    "iteration": 0,
+                    "training_elapsed_seconds": 0,
+                    "device": "—",
+                },
             )
 
         # Start poll thread to read progress and emit to UI
@@ -207,6 +316,13 @@ class TrainingManager:
             f.write("1")
         if self._train_proc and self._train_proc.poll() is None:
             self._train_proc.wait(timeout=10)
+        if os.path.exists(_WEIGHTS_PATH):
+            try:
+                os.remove(_WEIGHTS_PATH)
+                print("[TRAIN] Removed train_weights.pkl for fresh start", flush=True)
+            except Exception as e:
+                print(f"[TRAIN] Could not remove weights: {e}", flush=True)
+        self._frozen_snapshot_weights = None
 
 
     def _poll_progress(self):
@@ -218,15 +334,24 @@ class TrainingManager:
                     self._last_train_stats = {
                         "episodes_total": int(progress.get("episodes_total", 0)),
                         "timesteps_total": int(progress.get("timesteps_total", 0)),
+                        "iteration": int(progress.get("iteration", 0)),
                     }
+                    elapsed = (
+                        int(time.time() - self._train_started_at)
+                        if self._train_started_at is not None
+                        else 0
+                    )
                     if app.socketio is not None:
                         app.socketio.emit(
                             "train_status",
                             {
                                 "status": progress.get("status", "training"),
+                                "train_mode": progress.get("train_mode", self.get_train_mode()),
                                 "episode_reward_mean": float(progress.get("episode_reward_mean", 0)),
                                 "timesteps_total": self._last_train_stats["timesteps_total"],
                                 "episodes_total": self._last_train_stats["episodes_total"],
+                                "iteration": self._last_train_stats["iteration"],
+                                "training_elapsed_seconds": elapsed,
                                 "device": progress.get("device", "—"),
                             },
                         )
@@ -234,25 +359,36 @@ class TrainingManager:
                 print(f"[TRAIN] poll error: {e}")
             time.sleep(0.5)
 
-        # Final emit with paused status
         if app.socketio is not None:
             mean_r = 0.0
             device = "—"
+            train_mode = self.get_train_mode()
+            iteration = self._last_train_stats.get("iteration", 0)
+            elapsed = (
+                int(time.time() - self._train_started_at)
+                if self._train_started_at is not None
+                else 0
+            )
             try:
                 if os.path.exists(_PROGRESS_PATH):
                     with open(_PROGRESS_PATH, "r") as f:
                         p = json.load(f)
                     mean_r = float(p.get("episode_reward_mean", 0))
                     device = p.get("device", "—")
+                    train_mode = p.get("train_mode", train_mode)
+                    iteration = int(p.get("iteration", iteration))
             except Exception:
                 pass
             app.socketio.emit(
                 "train_status",
                 {
                     "status": "paused",
+                    "train_mode": train_mode,
                     "episode_reward_mean": mean_r,
                     "timesteps_total": self._last_train_stats.get("timesteps_total", 0),
                     "episodes_total": self._last_train_stats.get("episodes_total", 0),
+                    "iteration": iteration,
+                    "training_elapsed_seconds": elapsed,
                     "device": device,
                 },
             )
@@ -283,11 +419,13 @@ class TrainingManager:
         return os.path.exists(_WEIGHTS_PATH)
 
     def invalidate_test_algo_cache(self) -> None:
-        """Clear cached test algo so next snapshot/run uses fresh weights."""
+        """Clear cached inference so next snapshot/run uses fresh weights."""
         with self._lock:
-            self._cached_test_algo = None
+            self._cached_policies = None
+            self._cached_rllib_algo = None
             self._test_algo_warmed = False
             self._frozen_snapshot_weights = None
+            self._frozen_train_mode = None
 
 
 manager = TrainingManager()
@@ -301,9 +439,63 @@ def index():
     return flask_app.send_static_file("index.html")
 
 
+@flask_app.route("/env/reward-structure")
+def reward_structure_route():
+    """Return the current reward structure (constants and formulas)."""
+    env = DroneSwarmEnv({"num_agents": 1})  # minimal config for k_connectivity
+    k = max(1, int(env.k_connectivity))
+    return jsonify({
+        "components": [
+            {
+                "name": "connectivity",
+                "description": "Reduced per-timestep + one-time bonus/penalty for k-connectivity transitions",
+                "formula": f"Per-step: num_conn<{k}: -0.1*({k}-num_conn); k: 0.1; k+1: 0.15; k+2: 0.05; >k+2: 0. "
+                          f"One-time: gain k: +30; lose k: -30",
+                "range": "[-30.1, 30.15]",
+            },
+            {
+                "name": "collision_penalty",
+                "description": "Gradient penalty when too close to another drone",
+                "formula": "linear from 0 at 20m to -5.0 at 2m",
+                "constants": {"collision_dist_m": COLLISION_DIST, "collision_kill_radius_m": COLLISION_KILL_RADIUS},
+            },
+            {
+                "name": "border_penalty",
+                "description": "Penalty for staying near field edges",
+                "formula": "-18.0 * (BORDER_MARGIN - min_dist_to_border) / BORDER_MARGIN when within 20m of edge",
+                "constants": {"border_margin_m": BORDER_MARGIN},
+            },
+        ],
+        "constants": {
+            "field_size_m": FIELD_SIZE,
+            "comm_range_m": env.comm_range,
+            "k_connectivity": k,
+        },
+        "total": "connectivity + collision_penalty + border_penalty",
+    })
+
+
+@flask_app.route("/train/config", methods=["GET", "POST"])
+def train_config_route():
+    """GET: current config. POST: set train_mode before starting training."""
+    if request.method == "GET":
+        return jsonify({
+            "train_mode": manager.get_train_mode(),
+            "available_modes": [TRAIN_MODE_EVOLUTIONARY, TRAIN_MODE_EVOLUTIONARY_SHARED, TRAIN_MODE_RLLIB],
+        })
+    data = request.json or {}
+    mode = (data.get("train_mode") or "").strip().lower()
+    if mode in (TRAIN_MODE_EVOLUTIONARY, TRAIN_MODE_EVOLUTIONARY_SHARED, TRAIN_MODE_RLLIB):
+        manager.set_train_mode(mode)
+        return jsonify({"status": "ok", "train_mode": mode})
+    return jsonify({"status": "error", "message": "Invalid train_mode"}), 400
+
+
 @flask_app.route("/train/start", methods=["POST"])
 def start_train_route():
-    manager.start_training()
+    data = request.json or {}
+    mode = (data.get("train_mode") or "").strip().lower() or None
+    manager.start_training(mode=mode if mode in (TRAIN_MODE_EVOLUTIONARY, TRAIN_MODE_EVOLUTIONARY_SHARED, TRAIN_MODE_RLLIB) else None)
     return jsonify({"status": "training_started"})
 
 
@@ -446,6 +638,8 @@ def run_test_route():
     num_agents = int(data.get("num_agents", manager.num_agents))
     base_lifetime_sec = float(data.get("base_lifetime_sec", 600.0))
     initial_positions = data.get("positions")  # optional: { "drone_0": [x,y], ... }
+    with manager._test_speed_lock:
+        manager._test_speed = max(0.25, min(8.0, float(data.get("speed", 1.0))))
     print(f"[TEST] /test/run called with num_steps={num_steps}, num_agents={num_agents}, base_lifetime_sec={base_lifetime_sec}, has_positions={bool(initial_positions)}")
 
     # Require that training has produced weights at least once.
@@ -469,21 +663,20 @@ def run_test_route():
     weights = manager._frozen_snapshot_weights or manager.snapshot_weights()
     if not manager._frozen_snapshot_weights:
         manager._frozen_snapshot_weights = weights
+    manager._frozen_train_mode = manager.get_train_mode()
     origin_stats = manager.get_last_train_stats()
-    algo = manager._borrow_test_algo(weights)
+    inf_mode, inf_obj = manager._borrow_test_inference(weights, num_agents, manager._frozen_train_mode)
 
     manager._test_paused = False
     manager._test_abort_requested = False
     with manager._test_kill_lock:
         manager._test_kill_requests.clear()
 
-    # Run the test simulation in a SocketIO background task so that emits from
-    # the simulation loop are wired correctly with the async server.
     if app.socketio is not None:
-        print("[TEST] /test/run: launching _run_test_simulation via SocketIO background task")
         app.socketio.start_background_task(
             _run_test_simulation,
-            algo,
+            inf_mode,
+            inf_obj,
             num_steps,
             num_agents,
             origin_stats,
@@ -491,10 +684,9 @@ def run_test_route():
             base_lifetime_sec,
         )
     else:
-        print("[TEST] /test/run: launching _run_test_simulation via threading.Thread")
         thread = threading.Thread(
             target=_run_test_simulation,
-            args=(algo, num_steps, num_agents, origin_stats, initial_positions, base_lifetime_sec),
+            args=(inf_mode, inf_obj, num_steps, num_agents, origin_stats, initial_positions, base_lifetime_sec),
             daemon=True,
         )
         thread.start()
@@ -513,17 +705,17 @@ def run_test_route():
 
 
 def _run_test_simulation(
-    algo,
+    inf_mode: str,
+    inf_obj,
     num_steps: int,
     num_agents: int,
     origin_stats: Dict[str, int | float],
     initial_positions: Dict[str, list] | None = None,
     base_lifetime_sec: float = 600.0,
 ):
-    """Run test env with given algo and emit state each step over SocketIO."""
+    """Run test env with evolutionary policies or RLlib shared policy."""
     print(
-        f"[TEST] _run_test_simulation: starting, num_steps={num_steps}, num_agents={num_agents}, "
-        f"origin_stats={origin_stats}, has_initial_positions={bool(initial_positions)}"
+        f"[TEST] _run_test_simulation: mode={inf_mode}, num_steps={num_steps}, num_agents={num_agents}"
     )
     try:
         env = DroneSwarmEnv({
@@ -577,6 +769,11 @@ def _run_test_simulation(
                 )
                 if reward_steps > 0:
                     state["sim_reward_mean"] = round(reward_sum / reward_steps, 4)
+                cum = state.get("cumulative_total") or {}
+                if cum:
+                    state["cumulative_total_mean"] = round(
+                        sum(cum.get(aid, 0.0) for aid in env.agents) / max(1, len(env.agents)), 1
+                    )
                 if app.socketio is not None:
                     app.socketio.emit("test_state", state)
                 if num_active == 0:
@@ -587,11 +784,14 @@ def _run_test_simulation(
 
             actions = {}
             for aid, a_obs in obs.items():
-                policy_id = "shared_policy"
-                action, _, _ = algo.get_policy(policy_id).compute_single_action(
-                    a_obs, explore=False
-                )
-                actions[aid] = action
+                if inf_mode == TRAIN_MODE_RLLIB:
+                    action, _, _ = inf_obj.get_policy("shared_policy").compute_single_action(
+                        a_obs, explore=False
+                    )
+                    actions[aid] = np.array(action, dtype=np.float32)
+                else:
+                    policy = inf_obj.get(aid) or next(iter(inf_obj.values()))
+                    actions[aid] = policy.act(a_obs, explore=False)
 
             obs, rewards, terminateds, _, _ = env.step(actions)
 
@@ -609,6 +809,11 @@ def _run_test_simulation(
                 reward_steps += 1
                 state["step_reward_mean"] = round(step_mean, 4)
                 state["sim_reward_mean"] = round(reward_sum / reward_steps, 4)
+            cum = state.get("cumulative_total") or {}
+            if cum:
+                state["cumulative_total_mean"] = round(
+                    sum(cum.get(aid, 0.0) for aid in env.agents) / max(1, len(env.agents)), 1
+                )
 
             # Avg conn. ratio: average until first node death
             if not first_death_seen:
@@ -633,7 +838,17 @@ def _run_test_simulation(
             if num_active == 0:
                 break
 
-            time.sleep(0.004)  # ~250 steps/sec for faster playback
+            # Sleep in small chunks so we re-read speed frequently (responsive to slider)
+            total_sleep = 0.004 / max(0.25, manager._test_speed)
+            elapsed = 0.0
+            while elapsed < total_sleep:
+                with manager._test_speed_lock:
+                    speed = manager._test_speed
+                total_sleep = 0.004 / max(0.25, speed)
+                chunk = min(0.002, total_sleep - elapsed)
+                if chunk > 0:
+                    time.sleep(chunk)
+                elapsed += chunk
 
         # Notify clients that test simulation has finished
         if app.socketio is not None:
@@ -643,7 +858,7 @@ def _run_test_simulation(
         print(f"[TEST ERROR] _run_test_simulation raised: {e!r}")
         traceback.print_exc()
     finally:
-        manager._return_test_algo(algo)
+        manager._return_test_inference(inf_mode, inf_obj)
 
 
 @app.socketio.on("test_abort")
@@ -667,6 +882,14 @@ def on_test_kill_drone(data):
     if drone_id:
         with manager._test_kill_lock:
             manager._test_kill_requests.append(drone_id)
+
+
+@app.socketio.on("test_set_speed")
+def on_test_set_speed(data):
+    speed = data.get("speed") if isinstance(data, dict) else None
+    if speed is not None:
+        with manager._test_speed_lock:
+            manager._test_speed = max(0.25, min(8.0, float(speed)))
 
 
 def main():

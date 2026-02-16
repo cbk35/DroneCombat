@@ -15,8 +15,7 @@ def create_app() -> Flask:
     app = Flask(__name__, static_folder="static", static_url_path="/static")
     CORS(app)
 
-    # Use threading mode so Ray/RLlib training can run in real threads without
-    # conflicting with eventlet's green threads.
+    # Use threading mode for SocketIO so background tasks run in real threads.
     socketio = SocketIO(app, cors_allowed_origins="*", async_mode="threading")
 
     # Health check

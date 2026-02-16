@@ -4,12 +4,16 @@ import torch
 import torch.nn as nn
 from ray.rllib.models.torch.torch_modelv2 import TorchModelV2
 
+# Per-neighbor encoding (matches DronePolicy)
+N_NEIGHBOR_SLOTS = 8
+NEIGHBOR_DIM = 4
+NEIGHBOR_ENC_DIM = 8
+
 
 class SwarmFlexModel(TorchModelV2, nn.Module):
     """
     Processes flexible Dict observation: own (6), neighbors (M, 4), mask (M).
-    Uses masked mean pooling over neighbors, then MLP on [own, agg].
-    Works with any number of agents (observation size is fixed).
+    Per-neighbor encoder for top-K neighbors (preserves spatial info), then MLP on [own, encoded].
     """
 
     def __init__(self, obs_space, action_space, num_outputs, model_config, name):
@@ -17,9 +21,10 @@ class SwarmFlexModel(TorchModelV2, nn.Module):
         nn.Module.__init__(self)
 
         own_dim = 6
-        agg_dim = 4  # masked mean over neighbors yields 4 dims
-        fc_input_dim = own_dim + agg_dim  # 10
+        neighbor_enc_dim = N_NEIGHBOR_SLOTS * NEIGHBOR_ENC_DIM  # 64
+        fc_input_dim = own_dim + neighbor_enc_dim  # 70
 
+        self._neighbor_encoder = nn.Linear(NEIGHBOR_DIM, NEIGHBOR_ENC_DIM)
         self._fc = nn.Sequential(
             nn.Linear(fc_input_dim, 64),
             nn.ReLU(),
@@ -43,7 +48,6 @@ class SwarmFlexModel(TorchModelV2, nn.Module):
             want_neighbors = obs["neighbors"]
             want_mask = obs["mask"]
         else:
-            # Flattened: use restore_original_dimensions if needed
             from ray.rllib.models.modelv2 import restore_original_dimensions
 
             obs_restored = restore_original_dimensions(obs, self.obs_space, tensorlib="torch")
@@ -65,13 +69,20 @@ class SwarmFlexModel(TorchModelV2, nn.Module):
             want_neighbors = want_neighbors.cuda()
             want_mask = want_mask.cuda()
 
-        # Masked mean over neighbor slots
-        mask_exp = want_mask.unsqueeze(-1)
-        masked_sum = (want_neighbors * mask_exp).sum(dim=1)
-        mask_sum = want_mask.sum(dim=1, keepdim=True).clamp(min=1e-6)
-        agg = masked_sum / mask_sum
+        # Handle batched (B, ...) vs single (...,) obs
+        if want_own.dim() == 1:
+            want_own = want_own.unsqueeze(0)
+            want_neighbors = want_neighbors.unsqueeze(0)
+            want_mask = want_mask.unsqueeze(0)
 
-        x = torch.cat([want_own, agg], dim=-1)
+        # Per-neighbor encoding: top N_NEIGHBOR_SLOTS (nearest first)
+        top_neighbors = want_neighbors[:, :N_NEIGHBOR_SLOTS, :]
+        top_mask = want_mask[:, :N_NEIGHBOR_SLOTS]
+        enc = torch.relu(self._neighbor_encoder(top_neighbors))
+        enc = enc * top_mask.unsqueeze(-1)
+        neighbor_vec = enc.reshape(enc.shape[0], -1)
+
+        x = torch.cat([want_own, neighbor_vec], dim=-1)
         logits = self._fc(x)
         self._value_out = self._value_branch(x).squeeze(-1)
         return logits, state
