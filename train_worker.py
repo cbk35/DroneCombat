@@ -56,8 +56,8 @@ def _run_evolutionary(data_dir: str, num_agents: int, progress_path: str, weight
             print(f"[WORKER] Could not load weights, starting fresh: {e!r}", flush=True)
 
     env = DroneSwarmEnv({"num_agents": num_agents, "max_steps": 300, "max_neighbors": 50})
-    mutation_std = 0.04  # increased to explore movement strategies
-    top_fraction = 0.4
+    mutation_std = 0.08
+    top_fraction = 0.5
 
     episodes_per_eval = 10
     episode = 0
@@ -84,7 +84,7 @@ def _run_evolutionary(data_dir: str, num_agents: int, progress_path: str, weight
                     if env.lifetimes.get(aid, 0.0) <= 0.0:
                         actions[aid] = np.array([0.0, 0.0], dtype=np.float32)
                     else:
-                        actions[aid] = policies[aid].act(a_obs, explore=True, noise_std=0.08)
+                        actions[aid] = policies[aid].act(a_obs, explore=True, noise_std=0.14)
 
                 obs, rewards, terminateds, _, infos = env.step(actions)
                 timesteps_total += len(env.agents)
@@ -145,8 +145,17 @@ def _run_evolutionary(data_dir: str, num_agents: int, progress_path: str, weight
             json.dump(progress, f)
 
         weights = {aid: p.state_dict() for aid, p in policies.items()}
-        with open(weights_path, "wb") as f:
-            pickle.dump(weights, f)
+        try:
+            with open(weights_path, "wb") as f:
+                pickle.dump(weights, f)
+        except OSError as e:
+            if os.path.exists(weights_path):
+                try:
+                    os.remove(weights_path)
+                except OSError:
+                    pass
+            print(f"[WORKER] Failed to save weights: {e}", flush=True)
+            raise
 
         if episode % episodes_per_eval == 0:
             print(f"[WORKER] ep={episode} ts={timesteps_total} reward={mean_reward:.2f} (avg of {episodes_per_eval} ep/eval)", flush=True)
@@ -193,7 +202,7 @@ def _run_evolutionary_shared(data_dir: str, num_agents: int, progress_path: str,
             print(f"[WORKER] Could not load weights, starting fresh: {e!r}", flush=True)
 
     env = DroneSwarmEnv({"num_agents": num_agents, "max_steps": 300, "max_neighbors": 50})
-    mutation_std = 0.08
+    mutation_std = 0.12
     top_fraction = 0.5
     noise_std = 0.12
 
@@ -270,12 +279,21 @@ def _run_evolutionary_shared(data_dir: str, num_agents: int, progress_path: str,
 
         population_weights = [p.state_dict() for p in policies]
         best_policy_state = policies[ranked[0][0]].state_dict()
-        with open(weights_path, "wb") as f:
-            pickle.dump({
-                "_mode": TRAIN_MODE_EVOLUTIONARY_SHARED,
-                "population": population_weights,
-                "policy": best_policy_state,
-            }, f)
+        try:
+            with open(weights_path, "wb") as f:
+                pickle.dump({
+                    "_mode": TRAIN_MODE_EVOLUTIONARY_SHARED,
+                    "population": population_weights,
+                    "policy": best_policy_state,
+                }, f)
+        except OSError as e:
+            if os.path.exists(weights_path):
+                try:
+                    os.remove(weights_path)
+                except OSError:
+                    pass
+            print(f"[WORKER] Failed to save weights: {e}", flush=True)
+            raise
 
         if generation % 5 == 0:
             print(f"[WORKER] gen={generation} ep={generation * population_size} ts={timesteps_total} reward={mean_reward:.2f} best={best_reward:.2f}", flush=True)
@@ -405,8 +423,17 @@ def _run_rllib(data_dir: str, num_agents: int, progress_path: str, weights_path:
             json.dump(progress, f)
 
         rllib_weights = algo.get_weights()
-        with open(weights_path, "wb") as f:
-            pickle.dump({"_mode": TRAIN_MODE_RLLIB, "weights": rllib_weights}, f)
+        try:
+            with open(weights_path, "wb") as f:
+                pickle.dump({"_mode": TRAIN_MODE_RLLIB, "weights": rllib_weights}, f)
+        except OSError as e:
+            if os.path.exists(weights_path):
+                try:
+                    os.remove(weights_path)
+                except OSError:
+                    pass
+            print(f"[WORKER] Failed to save weights: {e}", flush=True)
+            raise
 
         if iteration % 5 == 0:
             print(f"[WORKER] iter={iteration} ep={episodes} ts={timesteps} reward={mean_reward:.2f}", flush=True)

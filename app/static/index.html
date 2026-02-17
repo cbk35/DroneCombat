@@ -1017,7 +1017,7 @@
                 <div>
                   {connected
                     ? (testStats
-                        ? `Step ${testStats.step} · Drones: ${testStats.num_drones} (alive ${testStats.num_active_drones}) · Components: ${testStats.num_components} · Conn. ratio: ${testStats.current_connectivity_ratio.toFixed(2)} · Mean reward: ${typeof testStats.sim_reward_mean === "number" ? testStats.sim_reward_mean.toFixed(2) : (typeof testStats.step_reward_mean === "number" ? testStats.step_reward_mean.toFixed(2) : "—")} · Cumulative: ${typeof testStats.cumulative_total_mean === "number" ? testStats.cumulative_total_mean.toFixed(1) : "—"}`
+                        ? `Step ${testStats.step} · Drones: ${testStats.num_drones} (alive ${testStats.num_active_drones}) · Components: ${testStats.num_components} · Conn. ratio: ${testStats.current_connectivity_ratio.toFixed(2)} · Mean reward: ${typeof (testStats.sim_reward_mean ?? testStats.step_reward_mean) === "number" ? (testStats.sim_reward_mean ?? testStats.step_reward_mean).toFixed(3) : "—"} · Cumulative: ${typeof testStats.cumulative_total_mean === "number" ? testStats.cumulative_total_mean.toFixed(1) : "—"}`
                         : "No test run yet")
                     : "Reconnect to run simulations"}
                 </div>

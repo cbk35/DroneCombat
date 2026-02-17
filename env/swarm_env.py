@@ -329,8 +329,9 @@ class DroneSwarmEnv(MultiAgentEnv):
     def _compute_rewards(self) -> tuple[dict[str, float], dict[str, tuple[float, float, float]]]:
         """
         Reward shaping:
-        - Reduced per-timestep connectivity rewards/penalties.
-        - If moving: no penalty for <k connectivity (encourages seeking connections).
+        - <k: moving = small bonus (seek connections); not moving = penalty.
+        - k, k+1: discourage moving (reward when still, penalty when moving).
+        - k+2: small reward when moving (encourage spreading/reconnecting).
         - One-time large bonus when gaining k connectivity; large penalty when losing it.
         - Collision and border penalties unchanged.
         """
@@ -357,8 +358,10 @@ class DroneSwarmEnv(MultiAgentEnv):
                     frac = (COLLISION_DIST - d) / (COLLISION_DIST - COLLISION_KILL_RADIUS)
                     collision_penalty -= 5.0 * frac
 
-            # Further reduced per-timestep connectivity rewards
-            # If moving: no penalty for <k connectivity; small bonus to encourage seeking connections
+            # Per-timestep connectivity rewards
+            # <k: moving = small bonus (seek connections); not moving = penalty
+            # k, k+1: discourage moving (reward when still, penalty when moving)
+            # k+2: small reward if moving (encourage spreading/reconnecting)
             prev = self._prev_num_conn.get(aid, -1)
             speed = float(np.linalg.norm(self.velocities.get(aid, np.zeros(2))))
             is_moving = speed > 0.1
@@ -367,14 +370,12 @@ class DroneSwarmEnv(MultiAgentEnv):
                     connectivity_reward = 0.05  # small bonus for moving to seek connections
                 else:
                     connectivity_reward = -0.15 * (k - num_conn)
-            elif num_conn > k + 2:
-                connectivity_reward = 0.0
             elif num_conn == k:
-                connectivity_reward = 0.1
+                connectivity_reward = 0.1 if not is_moving else -0.05
             elif num_conn == k + 1:
-                connectivity_reward = 0.15
-            else:
-                connectivity_reward = 0.05
+                connectivity_reward = 0.15 if not is_moving else -0.05
+            else:  # num_conn >= k + 2
+                connectivity_reward = 0.05 if is_moving else 0.0
 
             # One-time bonus when gaining k connectivity
             if prev >= 0 and prev < k and num_conn >= k:

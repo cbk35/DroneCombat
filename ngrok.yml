@@ -1,0 +1,16 @@
+# ngrok config for SwarmCon
+# Get your free authtoken at https://dashboard.ngrok.com/signup
+# Then run: ngrok config add-authtoken YOUR_TOKEN
+#
+# Custom domain (paid): add "domain: your-subdomain.ngrok.io" under each tunnel
+
+version: "2"
+tunnels:
+  web:
+    addr: 4000
+    proto: http
+    # domain: swarmcon.ngrok.io  # uncomment for reserved domain (paid)
+  ssh:
+    addr: 22
+    proto: tcp
+    # domain: tcp.ngrok.io  # TCP uses different domain format

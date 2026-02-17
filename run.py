@@ -1,3 +1,21 @@
+import os
+import sys
+
+# Torch path: add /tmp/user-pip-packages if torch isn't installed (e.g. Python 3.11
+# when torch is only in 3.10). Must set PYTHONPATH before ray.init() so workers inherit it.
+def _ensure_torch_path():
+    try:
+        import torch  # noqa: F401
+        return
+    except ImportError:
+        pass
+    _TORCH_PATH = "/tmp/user-pip-packages"
+    if os.path.exists(_TORCH_PATH):
+        os.environ["PYTHONPATH"] = _TORCH_PATH + (os.pathsep + os.environ.get("PYTHONPATH", ""))
+        sys.path.insert(0, _TORCH_PATH)
+
+_ensure_torch_path()
+
 import warnings
 import logging
 

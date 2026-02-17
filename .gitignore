@@ -1,0 +1,12 @@
+# Python
+__pycache__/
+*.py[cod]
+*.pyo
+.pytest_cache/
+*.egg-info/
+.eggs/
+
+# Training artifacts
+train_progress.json
+train_weights.pkl
+train_stop.flag

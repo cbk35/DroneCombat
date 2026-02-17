@@ -395,10 +395,18 @@ class TrainingManager:
 
     def snapshot_weights(self) -> Dict:
         """Return weights from the training worker (last saved checkpoint)."""
-        if os.path.exists(_WEIGHTS_PATH):
+        if not os.path.exists(_WEIGHTS_PATH):
+            return {}
+        try:
             with open(_WEIGHTS_PATH, "rb") as f:
                 return pickle.load(f)
-        return {}
+        except (pickle.UnpicklingError, EOFError, OSError) as e:
+            print(f"[TEST] Corrupted weights file ({e}), removing", flush=True)
+            try:
+                os.remove(_WEIGHTS_PATH)
+            except OSError:
+                pass
+            return {}
 
     def get_last_train_stats(self) -> Dict[str, int | float]:
         """Return latest known training stats from progress file."""
