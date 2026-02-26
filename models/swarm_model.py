@@ -4,16 +4,16 @@ import torch
 import torch.nn as nn
 from ray.rllib.models.torch.torch_modelv2 import TorchModelV2
 
-# Per-neighbor encoding (matches DronePolicy)
-N_NEIGHBOR_SLOTS = 8
-NEIGHBOR_DIM = 4
-NEIGHBOR_ENC_DIM = 8
+# Permutation-invariant: matches DronePolicy (no node IDs, order-independent)
+NEIGHBOR_DIM = 3  # [rel_x, rel_y, connected] - we only know connected vs disconnected
+NEIGHBOR_ENC_DIM = 32
 
 
 class SwarmFlexModel(TorchModelV2, nn.Module):
     """
-    Processes flexible Dict observation: own (6), neighbors (M, 4), mask (M).
-    Per-neighbor encoder for top-K neighbors (preserves spatial info), then MLP on [own, encoded].
+    Processes flexible Dict observation: own (6), neighbors (M, 3), mask (M).
+    Permutation-invariant: per-neighbor encoder, sum over neighbors (masked), then MLP.
+    Independent of node IDs and neighbor ordering.
     """
 
     def __init__(self, obs_space, action_space, num_outputs, model_config, name):
@@ -21,8 +21,7 @@ class SwarmFlexModel(TorchModelV2, nn.Module):
         nn.Module.__init__(self)
 
         own_dim = 6
-        neighbor_enc_dim = N_NEIGHBOR_SLOTS * NEIGHBOR_ENC_DIM  # 64
-        fc_input_dim = own_dim + neighbor_enc_dim  # 70
+        fc_input_dim = own_dim + NEIGHBOR_ENC_DIM  # 38
 
         self._neighbor_encoder = nn.Linear(NEIGHBOR_DIM, NEIGHBOR_ENC_DIM)
         self._fc = nn.Sequential(
@@ -75,12 +74,10 @@ class SwarmFlexModel(TorchModelV2, nn.Module):
             want_neighbors = want_neighbors.unsqueeze(0)
             want_mask = want_mask.unsqueeze(0)
 
-        # Per-neighbor encoding: top N_NEIGHBOR_SLOTS (nearest first)
-        top_neighbors = want_neighbors[:, :N_NEIGHBOR_SLOTS, :]
-        top_mask = want_mask[:, :N_NEIGHBOR_SLOTS]
-        enc = torch.relu(self._neighbor_encoder(top_neighbors))
-        enc = enc * top_mask.unsqueeze(-1)
-        neighbor_vec = enc.reshape(enc.shape[0], -1)
+        # Per-neighbor encoding, then sum over neighbors (permutation-invariant)
+        enc = torch.relu(self._neighbor_encoder(want_neighbors))
+        enc = enc * want_mask.unsqueeze(-1)
+        neighbor_vec = enc.sum(dim=1)
 
         x = torch.cat([want_own, neighbor_vec], dim=-1)
         logits = self._fc(x)

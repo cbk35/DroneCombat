@@ -53,14 +53,14 @@ class DroneSwarmEnv(MultiAgentEnv):
         self.possible_agents = [f"drone_{i}" for i in range(self.n_agents)]
         self.agents = self.possible_agents.copy()
 
-        # Flexible observation: Dict with own, neighbors (padded), mask
-        # own: [x, y, vx, vy, norm_energy, 0] - no agent-id (varies with swarm size)
-        # neighbors: (max_neighbors+1, 4) - slots 0..K-1 are nearest K; slot K is overflow aggregate
+        # Flexible observation: Dict with own, neighbors (padded), mask (permutation-invariant)
+        # own: [x, y, vx, vy, norm_energy, 0]
+        # neighbors: (max_neighbors+1, 3) - [rel_x, rel_y, connected] per slot
         # mask: (max_neighbors+1,) - 1 for real, 0 for pad
         num_slots = self.max_neighbors + 1
         self._obs_space = gym.spaces.Dict({
             "own": gym.spaces.Box(low=-1.0, high=1.0, shape=(6,), dtype=np.float32),
-            "neighbors": gym.spaces.Box(low=-1.0, high=1.0, shape=(num_slots, 4), dtype=np.float32),
+            "neighbors": gym.spaces.Box(low=-1.0, high=1.0, shape=(num_slots, 3), dtype=np.float32),
             "mask": gym.spaces.Box(low=0.0, high=1.0, shape=(num_slots,), dtype=np.float32),
         })
         self._act_space = gym.spaces.Box(
@@ -225,8 +225,10 @@ class DroneSwarmEnv(MultiAgentEnv):
         obs = self._get_obs()
         rewards, components = self._compute_rewards()
 
-        # Update cumulative rewards/penalties over timesteps
+        # Update cumulative rewards/penalties over timesteps (only for alive drones)
         for aid in self.agents:
+            if self.lifetimes.get(aid, 0.0) <= 0.0:
+                continue
             conn, coll, bord = components.get(aid, (0.0, 0.0, 0.0))
             self._cumulative_connectivity[aid] = self._cumulative_connectivity.get(aid, 0.0) + conn
             self._cumulative_collision[aid] = self._cumulative_collision.get(aid, 0.0) + coll
@@ -250,18 +252,17 @@ class DroneSwarmEnv(MultiAgentEnv):
 
     def _get_obs(self) -> dict:
         """
-        Per-drone flexible observation:
+        Per-drone flexible observation (permutation-invariant: no node IDs, order-independent).
+        We only know connected vs disconnected - not alive vs dead. Dead drones appear as
+        disconnected (last known position, connected=0). Include ALL other drones in fixed
+        order so slot count never changes when distant drones die (no info leak).
         - own: [x, y, vx, vy, norm_energy, 0] (normalized)
-        - neighbors: full list of all other drones (alive), ordered by id.
-          Each slot: [rel_x, rel_y, connected, id_norm]
-          - rel_x, rel_y: relative position (last known if disconnected, real if connected)
-          - connected: 1 if in range, 0 if disconnected (we keep id and last known position)
-          - id_norm: normalized agent id for identity
+        - neighbors: ALL other drones in fixed order by id. Each slot [rel_x, rel_y, connected].
+          - rel_x, rel_y: relative position (real if connected, last known if disconnected)
+          - connected: 1 if in range, 0 if disconnected (dead drones appear disconnected)
         - mask: 1 for real slots, 0 for pad
-        Updated every step. Disconnected drones retain id and last known position.
         """
         num_slots = self.max_neighbors + 1
-        n_agents = len(self.agents)
         out: dict[str, dict] = {}
 
         for aid in self.agents:
@@ -278,23 +279,17 @@ class DroneSwarmEnv(MultiAgentEnv):
             vy = float(np.clip(vel[1], -self.max_speed, self.max_speed)) / self.max_speed
             own = np.array([px, py, vx, vy, norm_energy, 0.0], dtype=np.float32)
 
-            # Full neighbor list: all other drones (alive), with id, last known position, connected status
-            # Order: by id (drone_0, drone_1, ...) for consistent indexing
-            neighbors_list: list[tuple[float, float, float, float]] = []
+            # Include ALL other drones in fixed order (by id). Dead = disconnected (same rep).
+            neighbors_list: list[tuple[float, float, float]] = []
             for oid in sorted(self.agents):
                 if oid == aid:
                     continue
-                if self.lifetimes.get(oid, 0.0) <= 0.0:
-                    continue  # skip dead drones
-                d = _dist(pos, self.positions[oid])
-                connected = 1.0 if d <= self.comm_range else 0.0
-                # id_norm: unique identity, normalized to [0,1)
-                oid_num = int(oid.split("_")[1]) if "_" in oid else 0
-                id_norm = float(oid_num) / max(1, n_agents)
-                # Position: real if connected, last known from table if disconnected
-                if connected:
+                # Connected only if alive AND in range
+                if self.lifetimes.get(oid, 0.0) > 0.0 and _dist(pos, self.positions[oid]) <= self.comm_range:
+                    connected = 1.0
                     kx, ky = self.positions[oid][0], self.positions[oid][1]
                 else:
+                    connected = 0.0
                     known_pos = table.get(oid, np.array([np.nan, np.nan], dtype=np.float32))
                     kx, ky = float(known_pos[0]), float(known_pos[1])
                 if np.isnan(kx) or np.isnan(ky):
@@ -304,15 +299,15 @@ class DroneSwarmEnv(MultiAgentEnv):
                     rel_y = (float(np.clip(ky, 0.0, self.field_size)) - pos[1]) / self.comm_range
                 rel_x = np.clip(rel_x, -1.0, 1.0)
                 rel_y = np.clip(rel_y, -1.0, 1.0)
-                neighbors_list.append((rel_x, rel_y, connected, id_norm))
+                neighbors_list.append((rel_x, rel_y, connected))
 
-            # Fill slots: [rel_x, rel_y, connected, id_norm]
-            neighbors_arr = np.zeros((num_slots, 4), dtype=np.float32)
+            # Fill slots: [rel_x, rel_y, connected] - fixed order, never remove
+            neighbors_arr = np.zeros((num_slots, 3), dtype=np.float32)
             mask_arr = np.zeros(num_slots, dtype=np.float32)
-            for i, (rx, ry, conn, id_n) in enumerate(neighbors_list):
+            for i, (rx, ry, conn) in enumerate(neighbors_list):
                 if i >= num_slots:
                     break
-                neighbors_arr[i] = [rx, ry, conn, id_n]
+                neighbors_arr[i] = [rx, ry, conn]
                 mask_arr[i] = 1.0
 
             out[aid] = {
@@ -340,6 +335,11 @@ class DroneSwarmEnv(MultiAgentEnv):
         k = max(1, int(self.k_connectivity))
 
         for aid in self.agents:
+            if self.lifetimes.get(aid, 0.0) <= 0.0:
+                rewards[aid] = 0.0
+                components[aid] = (0.0, 0.0, 0.0)
+                continue
+
             pos = self.positions[aid]
 
             num_conn = 0

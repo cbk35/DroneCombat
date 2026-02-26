@@ -5,17 +5,17 @@ import torch.nn as nn
 import numpy as np
 
 
-# Number of nearest neighbors to process individually (preserves per-neighbor info)
-N_NEIGHBOR_SLOTS = 8
-NEIGHBOR_DIM = 4
-NEIGHBOR_ENC_DIM = 8
+# Permutation-invariant: no node IDs, order-independent via sum pooling
+NEIGHBOR_DIM = 3  # [rel_x, rel_y, connected] - we only know connected vs disconnected
+NEIGHBOR_ENC_DIM = 32  # encoded representation per neighbor, aggregated by sum
 
 
 class DronePolicy(nn.Module):
     """
     Deterministic policy for a single drone.
-    Processes top-K neighbors individually (per-neighbor encoder) to preserve spatial info,
-    then MLP on [own, encoded_neighbors] for action [speed_norm, heading_norm].
+    Permutation-invariant: encodes each neighbor, sums over neighbors (masked),
+    then MLP on [own, aggregated_neighbors] for action [speed_norm, heading_norm].
+    Independent of node IDs and neighbor ordering.
     """
 
     def __init__(self, seed: int | None = None):
@@ -24,8 +24,7 @@ class DronePolicy(nn.Module):
             torch.manual_seed(seed)
 
         own_dim = 6
-        neighbor_enc_dim = N_NEIGHBOR_SLOTS * NEIGHBOR_ENC_DIM  # 8 * 8 = 64
-        fc_input_dim = own_dim + neighbor_enc_dim  # 70
+        fc_input_dim = own_dim + NEIGHBOR_ENC_DIM  # 6 + 32 = 38
 
         self._neighbor_encoder = nn.Linear(NEIGHBOR_DIM, NEIGHBOR_ENC_DIM)
         self._fc = nn.Sequential(
@@ -60,12 +59,10 @@ class DronePolicy(nn.Module):
             want_neighbors = want_neighbors.unsqueeze(0)
             want_mask = want_mask.unsqueeze(0)
 
-        # Per-neighbor encoding: top N_NEIGHBOR_SLOTS (nearest first)
-        top_neighbors = want_neighbors[:, :N_NEIGHBOR_SLOTS, :]  # (B, 8, 4)
-        top_mask = want_mask[:, :N_NEIGHBOR_SLOTS]  # (B, 8)
-        enc = torch.relu(self._neighbor_encoder(top_neighbors))  # (B, 8, 8)
-        enc = enc * top_mask.unsqueeze(-1)  # zero out padding
-        neighbor_vec = enc.reshape(enc.shape[0], -1)  # (B, 64)
+        # Per-neighbor encoding, then sum over neighbors (permutation-invariant)
+        enc = torch.relu(self._neighbor_encoder(want_neighbors))  # (B, N, 32)
+        enc = enc * want_mask.unsqueeze(-1)  # zero out padding
+        neighbor_vec = enc.sum(dim=1)  # (B, 32) - order-independent
 
         x = torch.cat([want_own, neighbor_vec], dim=-1)
         raw = self._fc(x)

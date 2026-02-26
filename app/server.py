@@ -847,12 +847,12 @@ def _run_test_simulation(
                 break
 
             # Sleep in small chunks so we re-read speed frequently (responsive to slider)
-            total_sleep = 0.004 / max(0.25, manager._test_speed)
+            total_sleep = 0.001 / max(0.25, manager._test_speed)
             elapsed = 0.0
             while elapsed < total_sleep:
                 with manager._test_speed_lock:
                     speed = manager._test_speed
-                total_sleep = 0.004 / max(0.25, speed)
+                total_sleep = 0.001 / max(0.25, speed)
                 chunk = min(0.002, total_sleep - elapsed)
                 if chunk > 0:
                     time.sleep(chunk)
