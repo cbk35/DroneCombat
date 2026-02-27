@@ -1,1 +1,1 @@
-{"train_mode": "evolutionary"}
+{"train_mode": "rllib", "num_agents": 8, "max_steps": 300}

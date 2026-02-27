@@ -53,7 +53,15 @@ class TrainingManager:
     """Manage training (evolutionary or RLlib) and test simulations."""
 
     def __init__(self, num_agents: int = 8):
-        self.num_agents = num_agents
+        try:
+            if os.path.exists(_CONFIG_PATH):
+                with open(_CONFIG_PATH, "r") as f:
+                    cfg = json.load(f)
+                self.num_agents = max(1, min(64, int(cfg.get("num_agents", num_agents))))
+            else:
+                self.num_agents = num_agents
+        except Exception:
+            self.num_agents = num_agents
         self._train_proc: subprocess.Popen | None = None
         self._poll_thread: threading.Thread | None = None
         self._train_running = threading.Event()
@@ -76,6 +84,7 @@ class TrainingManager:
         self._frozen_snapshot_weights: Dict | None = None
         self._frozen_train_mode: str | None = None  # mode of current snapshot
         self._train_started_at: float | None = None  # time.time() when training started
+        self._train_canceled: bool = False  # True if user clicked Cancel (vs Pause)
 
     def get_train_mode(self) -> str:
         """Current training mode: from config, progress, or inferred from weights. Default evolutionary."""
@@ -108,12 +117,49 @@ class TrainingManager:
                 pass
         return TRAIN_MODE_EVOLUTIONARY
 
+    def _load_config(self) -> dict:
+        """Load full train config from disk (merged with defaults)."""
+        defaults = {"train_mode": TRAIN_MODE_EVOLUTIONARY, "num_agents": 8, "max_steps": 300}
+        try:
+            if os.path.exists(_CONFIG_PATH):
+                with open(_CONFIG_PATH, "r") as f:
+                    loaded = json.load(f)
+                defaults.update(loaded)
+        except Exception:
+            pass
+        return defaults
+
+    def _save_config(self, cfg: dict) -> None:
+        """Save train config to disk."""
+        with open(_CONFIG_PATH, "w") as f:
+            json.dump(cfg, f)
+
+    def get_train_config(self) -> dict:
+        """Return full train config (train_mode, num_agents, max_steps)."""
+        cfg = self._load_config()
+        return {
+            "train_mode": cfg.get("train_mode") or TRAIN_MODE_EVOLUTIONARY,
+            "num_agents": int(cfg.get("num_agents", 8)),
+            "max_steps": int(cfg.get("max_steps", 300)),
+        }
+
     def set_train_mode(self, mode: str) -> None:
         """Set training mode for next training start (saved to config)."""
         if mode not in (TRAIN_MODE_EVOLUTIONARY, TRAIN_MODE_EVOLUTIONARY_SHARED, TRAIN_MODE_RLLIB):
             mode = TRAIN_MODE_EVOLUTIONARY
-        with open(_CONFIG_PATH, "w") as f:
-            json.dump({"train_mode": mode}, f)
+        cfg = self._load_config()
+        cfg["train_mode"] = mode
+        self._save_config(cfg)
+
+    def set_train_config(self, num_agents: int | None = None, max_steps: int | None = None) -> None:
+        """Set num_agents and/or max_steps for next training start."""
+        cfg = self._load_config()
+        if num_agents is not None:
+            cfg["num_agents"] = max(1, min(64, int(num_agents)))
+            self.num_agents = cfg["num_agents"]
+        if max_steps is not None:
+            cfg["max_steps"] = max(50, min(10000, int(max_steps)))
+        self._save_config(cfg)
 
     def _build_rllib_algo(self, weights: Dict):
         """Build RLlib PPO algo for inference from weights."""
@@ -259,6 +305,7 @@ class TrainingManager:
 
         if os.path.exists(_STOP_PATH):
             os.remove(_STOP_PATH)
+        self._train_canceled = False
 
         with open(_PROGRESS_PATH, "w") as f:
             json.dump({
@@ -269,12 +316,17 @@ class TrainingManager:
                 "episode_reward_mean": 0.0,
                 "iteration": 0,
                 "device": "—",
+                "log_line": f"[WORKER] Starting {train_mode} training…",
             }, f)
+
+        cfg = self._load_config()
+        max_steps = max(50, min(10000, int(cfg.get("max_steps", 300))))
 
         worker_script = os.path.join(_PROJECT_ROOT, "train_worker.py")
         env = os.environ.copy()
         env["SWARMCON_DATA_DIR"] = _PROJECT_ROOT
         env["SWARMCON_NUM_AGENTS"] = str(self.num_agents)
+        env["SWARMCON_MAX_STEPS"] = str(max_steps)
         env["SWARMCON_TRAIN_MODE"] = train_mode
 
         self._train_started_at = time.time()
@@ -302,6 +354,7 @@ class TrainingManager:
                     "iteration": 0,
                     "training_elapsed_seconds": 0,
                     "device": "—",
+                    "log_line": f"[WORKER] Starting {train_mode} training…",
                 },
             )
 
@@ -309,8 +362,9 @@ class TrainingManager:
         self._poll_thread = threading.Thread(target=self._poll_progress, daemon=True)
         self._poll_thread.start()
 
-    def stop_training(self):
-        print("[TRAIN] stop_training: writing stop flag")
+    def stop_training(self, canceled: bool = False):
+        self._train_canceled = canceled
+        print("[TRAIN] stop_training: writing stop flag" + (" (canceled)" if canceled else " (paused)"))
         self._train_running.clear()
         with open(_STOP_PATH, "w") as f:
             f.write("1")
@@ -342,19 +396,19 @@ class TrainingManager:
                         else 0
                     )
                     if app.socketio is not None:
-                        app.socketio.emit(
-                            "train_status",
-                            {
-                                "status": progress.get("status", "training"),
-                                "train_mode": progress.get("train_mode", self.get_train_mode()),
-                                "episode_reward_mean": float(progress.get("episode_reward_mean", 0)),
-                                "timesteps_total": self._last_train_stats["timesteps_total"],
-                                "episodes_total": self._last_train_stats["episodes_total"],
-                                "iteration": self._last_train_stats["iteration"],
-                                "training_elapsed_seconds": elapsed,
-                                "device": progress.get("device", "—"),
-                            },
-                        )
+                        emit_data = {
+                            "status": progress.get("status", "training"),
+                            "train_mode": progress.get("train_mode", self.get_train_mode()),
+                            "episode_reward_mean": float(progress.get("episode_reward_mean", 0)),
+                            "timesteps_total": self._last_train_stats["timesteps_total"],
+                            "episodes_total": self._last_train_stats["episodes_total"],
+                            "iteration": self._last_train_stats["iteration"],
+                            "training_elapsed_seconds": elapsed,
+                            "device": progress.get("device", "—"),
+                        }
+                        if progress.get("log_line"):
+                            emit_data["log_line"] = progress["log_line"]
+                        app.socketio.emit("train_status", emit_data)
             except Exception as e:
                 print(f"[TRAIN] poll error: {e}")
             time.sleep(0.5)
@@ -382,7 +436,7 @@ class TrainingManager:
             app.socketio.emit(
                 "train_status",
                 {
-                    "status": "paused",
+                    "status": "canceled" if self._train_canceled else "paused",
                     "train_mode": train_mode,
                     "episode_reward_mean": mean_r,
                     "timesteps_total": self._last_train_stats.get("timesteps_total", 0),
@@ -390,6 +444,7 @@ class TrainingManager:
                     "iteration": iteration,
                     "training_elapsed_seconds": elapsed,
                     "device": device,
+                    "log_line": "[WORKER] Training canceled" if self._train_canceled else "[WORKER] Training paused",
                 },
             )
 
@@ -456,10 +511,9 @@ def reward_structure_route():
         "components": [
             {
                 "name": "connectivity",
-                "description": "Reduced per-timestep + one-time bonus/penalty for k-connectivity transitions",
-                "formula": f"Per-step: num_conn<{k}: -0.1*({k}-num_conn); k: 0.1; k+1: 0.15; k+2: 0.05; >k+2: 0. "
-                          f"One-time: gain k: +30; lose k: -30",
-                "range": "[-30.1, 30.15]",
+                "description": "Per-timestep + one-time bonus/penalty for k-connectivity transitions. When k-connectivity achieved among all live drones (single component, each has ≥k neighbors): +200 to all living, episode ends.",
+                "formula": f"Per-step: varies by num_conn vs k. One-time: gain k: +50; lose k: -50. Achieved (all live, single component, each ≥{k} neighbors): +200 each, episode ends.",
+                "range": "[-50, 200]",
             },
             {
                 "name": "collision_penalty",
@@ -485,31 +539,44 @@ def reward_structure_route():
 
 @flask_app.route("/train/config", methods=["GET", "POST"])
 def train_config_route():
-    """GET: current config. POST: set train_mode before starting training."""
+    """GET: current config. POST: set train_mode, num_agents, max_steps before starting training."""
     if request.method == "GET":
+        cfg = manager.get_train_config()
         return jsonify({
-            "train_mode": manager.get_train_mode(),
+            "train_mode": cfg["train_mode"],
+            "num_agents": cfg["num_agents"],
+            "max_steps": cfg["max_steps"],
             "available_modes": [TRAIN_MODE_EVOLUTIONARY, TRAIN_MODE_EVOLUTIONARY_SHARED, TRAIN_MODE_RLLIB],
         })
     data = request.json or {}
     mode = (data.get("train_mode") or "").strip().lower()
     if mode in (TRAIN_MODE_EVOLUTIONARY, TRAIN_MODE_EVOLUTIONARY_SHARED, TRAIN_MODE_RLLIB):
         manager.set_train_mode(mode)
-        return jsonify({"status": "ok", "train_mode": mode})
-    return jsonify({"status": "error", "message": "Invalid train_mode"}), 400
+    num_agents = data.get("num_agents")
+    max_steps = data.get("max_steps")
+    if num_agents is not None or max_steps is not None:
+        manager.set_train_config(num_agents=num_agents, max_steps=max_steps)
+    cfg = manager.get_train_config()
+    return jsonify({"status": "ok", "train_mode": cfg["train_mode"], "num_agents": cfg["num_agents"], "max_steps": cfg["max_steps"]})
 
 
 @flask_app.route("/train/start", methods=["POST"])
 def start_train_route():
     data = request.json or {}
     mode = (data.get("train_mode") or "").strip().lower() or None
+    num_agents = data.get("num_agents")
+    max_steps = data.get("max_steps")
+    if num_agents is not None or max_steps is not None:
+        manager.set_train_config(num_agents=num_agents, max_steps=max_steps)
     manager.start_training(mode=mode if mode in (TRAIN_MODE_EVOLUTIONARY, TRAIN_MODE_EVOLUTIONARY_SHARED, TRAIN_MODE_RLLIB) else None)
     return jsonify({"status": "training_started"})
 
 
 @flask_app.route("/train/stop", methods=["POST"])
 def stop_train_route():
-    manager.stop_training()
+    data = request.get_json(silent=True) or {}
+    canceled = bool(data.get("canceled", False))
+    manager.stop_training(canceled=canceled)
     return jsonify({"status": "training_stopped"})
 
 
@@ -867,6 +934,37 @@ def _run_test_simulation(
         traceback.print_exc()
     finally:
         manager._return_test_inference(inf_mode, inf_obj)
+
+
+@app.socketio.on("connect")
+def on_connect():
+    """Send current training status when client connects (e.g. page load or refresh)."""
+    try:
+        if os.path.exists(_PROGRESS_PATH):
+            with open(_PROGRESS_PATH, "r") as f:
+                p = json.load(f)
+            status = p.get("status", "idle")
+            if status == "training":
+                elapsed = (
+                    int(time.time() - manager._train_started_at)
+                    if manager._train_started_at is not None
+                    else 0
+                )
+                emit_data = {
+                    "status": "training",
+                    "train_mode": p.get("train_mode", manager.get_train_mode()),
+                    "episode_reward_mean": float(p.get("episode_reward_mean", 0)),
+                    "timesteps_total": int(p.get("timesteps_total", 0)),
+                    "episodes_total": int(p.get("episodes_total", 0)),
+                    "iteration": int(p.get("iteration", 0)),
+                    "training_elapsed_seconds": elapsed,
+                    "device": p.get("device", "—"),
+                }
+                if p.get("log_line"):
+                    emit_data["log_line"] = p["log_line"]
+                app.socketio.emit("train_status", emit_data)
+    except Exception:
+        pass
 
 
 @app.socketio.on("test_abort")

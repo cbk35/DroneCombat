@@ -21,8 +21,18 @@
       }
       #root {
         width: 100%;
-        max-width: 1200px;
+        max-width: 1400px;
         padding: 16px;
+      }
+      .cards-row {
+        display: grid;
+        gap: 12px;
+        grid-template-columns: 1fr;
+      }
+      @media (min-width: 960px) {
+        .cards-row {
+          grid-template-columns: 1fr 1.6fr;
+        }
       }
       .card {
         background: #ffffff;
@@ -95,6 +105,10 @@
         color: #4b5563;
         margin-bottom: 8px;
       }
+      .status-bar-training {
+        min-height: 2.8em;
+        align-items: flex-start;
+      }
       .pill {
         border-radius: 999px;
         padding: 2px 10px;
@@ -109,7 +123,7 @@
         border: 1px solid rgba(209, 213, 219, 0.8);
         background: radial-gradient(circle at top, #e5e7eb, #ffffff);
         width: 100%;
-        max-width: 640px;
+        max-width: 466px;
         margin: 0 auto;
       }
       #sim-canvas {
@@ -175,6 +189,45 @@
         const x = (e.clientX - rect.left) * scaleX;
         const y = (e.clientY - rect.top) * scaleY;
         return [x, y];
+      }
+
+      function worldToMiniMap(x, y, size) {
+        const sx = (x / FIELD_SIZE) * size;
+        const sy = size - (y / FIELD_SIZE) * size;
+        return [sx, sy];
+      }
+
+      function drawPerceptionMapToCanvas(state, droneId, canvas) {
+        if (!canvas || !state?.positions || !droneId) return;
+        const ctx = canvas.getContext("2d");
+        const size = canvas.width;
+        ctx.clearRect(0, 0, size, size);
+        const selfPos = state.positions[droneId];
+        if (!selfPos) return;
+        const positionTables = state.position_tables || {};
+        const table = positionTables[droneId] || {};
+        const connections = state.connections || [];
+        const connSet = new Set();
+        connections.forEach((c) => {
+          if (c.a === droneId) connSet.add(c.b);
+          if (c.b === droneId) connSet.add(c.a);
+        });
+
+        ctx.strokeStyle = "rgba(156, 163, 175, 0.5)";
+        ctx.strokeRect(0.5, 0.5, size - 1, size - 1);
+        const [sx, sy] = worldToMiniMap(selfPos[0], selfPos[1], size);
+        ctx.fillStyle = "#2563eb";
+        ctx.beginPath();
+        ctx.arc(sx, sy, 3, 0, Math.PI * 2);
+        ctx.fill();
+        Object.entries(table).forEach(([oid, pos]) => {
+          if (!pos || pos.length < 2) return;
+          const [ox, oy] = worldToMiniMap(pos[0], pos[1], size);
+          ctx.fillStyle = connSet.has(oid) ? "#22c55e" : "#f59e0b";
+          ctx.beginPath();
+          ctx.arc(ox, oy, 2, 0, Math.PI * 2);
+          ctx.fill();
+        });
       }
 
       function drawStateToCanvas(state, canvas, trail) {
@@ -264,7 +317,7 @@
         // Draw connections (computed from positions so they update when dragging)
         const connections = computeConnections(state.positions, energy, COMM_RANGE);
         ctx.strokeStyle = "rgba(148, 163, 184, 0.9)";
-        ctx.lineWidth = 1;
+        ctx.lineWidth = 3;
         connections.forEach((c) => {
             const pa = state.positions[c.a];
             const pb = state.positions[c.b];
@@ -285,9 +338,45 @@
           else if (e < 0.1) ctx.fillStyle = "#ea580c"; // orange when <10%
           else ctx.fillStyle = "#2563eb";             // blue otherwise
           ctx.beginPath();
-          ctx.arc(x, y, 5, 0, Math.PI * 2);
+          ctx.arc(x, y, 12, 0, Math.PI * 2);
           ctx.fill();
         });
+      }
+
+      function PerceptionTooltip({ droneId, lastState, tooltipPos, testPaused, clickedDroneId }) {
+        const mapRef = useRef(null);
+        const showMap = testPaused && clickedDroneId === droneId;
+        useEffect(() => {
+          if (showMap && mapRef.current && lastState) {
+            drawPerceptionMapToCanvas(lastState, droneId, mapRef.current);
+          }
+        }, [showMap, droneId, lastState]);
+        return (
+          <div
+            className="drone-tooltip"
+            style={{
+              left: tooltipPos.x + 14,
+              top: tooltipPos.y + 14,
+            }}
+          >
+            {droneId}
+            <br />
+            Reward (step): {typeof lastState.rewards?.[droneId] === "number" ? lastState.rewards[droneId].toFixed(3) : "—"}
+            <br />
+            Cumulative: conn {typeof lastState.cumulative_connectivity?.[droneId] === "number" ? lastState.cumulative_connectivity[droneId].toFixed(2) : "—"} · coll {typeof lastState.cumulative_collision?.[droneId] === "number" ? lastState.cumulative_collision[droneId].toFixed(2) : "—"} · border {typeof lastState.cumulative_border?.[droneId] === "number" ? lastState.cumulative_border[droneId].toFixed(2) : "—"} · total {typeof lastState.cumulative_total?.[droneId] === "number" ? lastState.cumulative_total[droneId].toFixed(2) : "—"}
+            <br />
+            Energy: {((lastState.energy?.[droneId] ?? 0) * 100).toFixed(1)}%
+            <br />
+            Neighbors: {lastState.neighbors?.[droneId] ?? "—"}
+            {showMap && (
+              <>
+                <br />
+                <span style={{ fontSize: "0.7rem", color: "#94a3b8" }}>Perception (blue=self, green=connected, orange=last known)</span>
+                <canvas ref={mapRef} width={100} height={100} style={{ display: "block", marginTop: "4px", borderRadius: "4px", border: "1px solid #cbd5e1" }} />
+              </>
+            )}
+          </div>
+        );
       }
 
       function App() {
@@ -302,7 +391,7 @@
         const [simStatus, setSimStatus] = useState("Set params and click Create Simulation");
         const [trainInfo, setTrainInfo] = useState(null);
         const [trainState, setTrainState] = useState({
-          status: "paused",
+          status: "idle",
           train_mode: "evolutionary",
           episode_reward_mean: 0,
           timesteps_total: 0,
@@ -312,6 +401,8 @@
           device: "—",
         });
         const [trainMode, setTrainMode] = useState("evolutionary");
+        const [trainNumAgents, setTrainNumAgents] = useState(8);
+        const [trainMaxSteps, setTrainMaxSteps] = useState(300);
         const [testStats, setTestStats] = useState(null);
         const [testOrigin, setTestOrigin] = useState(null);
         const [lastState, setLastState] = useState(null);
@@ -323,9 +414,12 @@
         const [testPaused, setTestPaused] = useState(false);
         const [draggingId, setDraggingId] = useState(null);
         const [hoveredDroneId, setHoveredDroneId] = useState(null);
+        const [clickedDroneId, setClickedDroneId] = useState(null);
         const [tooltipPos, setTooltipPos] = useState({ x: 0, y: 0 });
         const [connected, setConnected] = useState(false);
         const [trainingDotCount, setTrainingDotCount] = useState(0);
+        const [trainLog, setTrainLog] = useState([]);
+        const lastLogLineRef = useRef("");
 
         useEffect(() => {
           if (trainState.status !== "training") return;
@@ -338,7 +432,11 @@
         useEffect(() => {
           fetch("/train/config")
             .then((r) => r.json())
-            .then((d) => setTrainMode(d.train_mode || "evolutionary"))
+            .then((d) => {
+              setTrainMode(d.train_mode || "evolutionary");
+              if (typeof d.num_agents === "number") setTrainNumAgents(d.num_agents);
+              if (typeof d.max_steps === "number") setTrainMaxSteps(d.max_steps);
+            })
             .catch(() => {});
         }, []);
 
@@ -367,8 +465,18 @@
               setTrainStatus("Training…");
             } else if (nextStatus === "paused") {
               setTrainStatus("Training paused");
+            } else if (nextStatus === "canceled") {
+              setTrainStatus("Training canceled");
+            } else if (nextStatus === "idle") {
+              setTrainStatus("Idle");
             } else {
               setTrainStatus(nextStatus);
+            }
+
+            const line = data.log_line;
+            if (line && line !== lastLogLineRef.current) {
+              lastLogLineRef.current = line;
+              setTrainLog((prev) => [...prev.slice(-99), line]);
             }
           });
 
@@ -456,14 +564,18 @@
         }, [testRunning]);
 
         // Responsive canvas: keep it square, max ~640px, adapt to wrapper width
+        // Use 2x–3x internal resolution for sharper rendering (display size unchanged)
         useEffect(() => {
           const resize = () => {
             const canvas = canvasRef.current;
             const wrapper = wrapperRef.current;
             if (!canvas || !wrapper) return;
-            const width = Math.min(wrapper.clientWidth, 640);
-            canvas.width = width;
-            canvas.height = width;
+            const displaySize = Math.min(wrapper.clientWidth, 466);
+            const scale = Math.min(3, Math.max(2, window.devicePixelRatio || 1));
+            canvas.width = displaySize * scale;
+            canvas.height = displaySize * scale;
+            canvas.style.width = displaySize + "px";
+            canvas.style.height = displaySize + "px";
             // Redraw last known state if any
             if (lastState) {
               drawStateToCanvas(lastState, canvas, trailRef.current);
@@ -483,8 +595,8 @@
 
           const handleMouseDown = (e) => {
             const state = lastStateRef.current;
-            if (testRunning || !state || !state.positions) return;
             if (e.button === 2) return; // right-click handled by contextmenu
+            if (!state || !state.positions) return;
             const [x, y] = eventToCanvasCoords(e, canvas);
 
             // Find nearest drone within radius
@@ -492,15 +604,19 @@
             let minDist = 9999;
             Object.entries(state.positions).forEach(([id, pos]) => {
               const [cx, cy] = worldToCanvas(pos[0], pos[1], canvas);
-              const dx = x - cx;
-              const dy = y - cy;
-              const d = Math.sqrt(dx * dx + dy * dy);
-              if (d < 12 && d < minDist) {
+              const d = Math.sqrt((x - cx) ** 2 + (y - cy) ** 2);
+              if (d < 16 && d < minDist) {
                 minDist = d;
                 nearestId = id;
               }
             });
 
+            if (testPaused) {
+              setClickedDroneId(nearestId ? ((prev) => (prev === nearestId ? null : nearestId)) : null);
+              if (nearestId) setTooltipPos({ x: e.clientX, y: e.clientY });
+              return;
+            }
+            if (testRunning) return;
             if (nearestId) {
               dragRef.isDragging = true;
               dragRef.draggingId = nearestId;
@@ -596,6 +712,9 @@
             window.removeEventListener("mouseup", handleMouseUp);
           };
         }, [testRunning, testPaused]);
+        useEffect(() => {
+          if (!testRunning) setClickedDroneId(null);
+        }, [testRunning]);
 
         const handleExportModel = async () => {
           try {
@@ -650,13 +769,23 @@
         const handleToggleTrain = async () => {
           if (trainState.status === "training") {
             setTrainStatus("Pausing training...");
-            await fetch("/train/stop", { method: "POST" });
+            await fetch("/train/stop", {
+              method: "POST",
+              headers: { "Content-Type": "application/json" },
+              body: JSON.stringify({ canceled: false }),
+            });
           } else {
             setTrainStatus("Starting training...");
+            setTrainLog([]);
+            lastLogLineRef.current = "";
             await fetch("/train/start", {
               method: "POST",
               headers: { "Content-Type": "application/json" },
-              body: JSON.stringify({ train_mode: trainMode }),
+              body: JSON.stringify({
+                train_mode: trainMode,
+                num_agents: trainNumAgents,
+                max_steps: trainMaxSteps,
+              }),
             });
           }
         };
@@ -801,7 +930,7 @@
         };
 
         return (
-          <div style={{ display: "grid", gap: "12px" }}>
+          <div className="cards-row">
             {/* Training stats card */}
             <div className="card">
               <div className="header">
@@ -819,12 +948,12 @@
                 </div>
                 <div className="pill">
                   {connected
-                    ? (trainState.status === "training" ? "Training" : "Paused")
+                    ? (trainState.status === "training" ? "Training" : trainState.status === "canceled" ? "Canceled" : trainState.status === "paused" ? "Paused" : "Idle")
                     : "Disconnected"}
                 </div>
               </div>
 
-              <div className="controls">
+              <div className="controls" style={{ marginBottom: "6px" }}>
                 <select
                   value={trainMode}
                   onChange={(e) => {
@@ -848,6 +977,33 @@
                   <option value="evolutionary_shared">Evolutionary (shared policy)</option>
                   <option value="rllib">RLlib PPO (shared policy)</option>
                 </select>
+                <label style={{ display: "flex", alignItems: "center", gap: "6px", fontSize: "0.85rem", color: "#4b5563" }}>
+                  Drones:
+                  <input
+                    type="number"
+                    disabled={trainState.status === "training"}
+                    min={1}
+                    max={64}
+                    value={trainNumAgents}
+                    onChange={(e) => setTrainNumAgents(Math.max(1, Math.min(64, Number(e.target.value) || 8)))}
+                    style={{ width: "52px", padding: "4px 8px", borderRadius: "6px", border: "1px solid #cbd5e1", fontSize: "0.85rem", opacity: trainState.status === "training" ? 0.6 : 1 }}
+                  />
+                </label>
+                <label style={{ display: "flex", alignItems: "center", gap: "6px", fontSize: "0.85rem", color: "#4b5563" }}>
+                  Steps:
+                  <input
+                    type="number"
+                    disabled={trainState.status === "training"}
+                    min={50}
+                    max={10000}
+                    step={50}
+                    value={trainMaxSteps}
+                    onChange={(e) => setTrainMaxSteps(Math.max(50, Math.min(10000, Number(e.target.value) || 300)))}
+                    style={{ width: "72px", padding: "4px 8px", borderRadius: "6px", border: "1px solid #cbd5e1", fontSize: "0.85rem", opacity: trainState.status === "training" ? 0.6 : 1 }}
+                  />
+                </label>
+              </div>
+              <div className="controls">
                 <button className="btn-primary" onClick={handleToggleTrain}>
                   {trainState.status === "training"
                     ? "⏸ Pause Training"
@@ -858,7 +1014,11 @@
                     className="btn-outline"
                     onClick={async () => {
                       setTrainStatus("Cancelling training...");
-                      await fetch("/train/stop", { method: "POST" });
+                      await fetch("/train/stop", {
+                        method: "POST",
+                        headers: { "Content-Type": "application/json" },
+                        body: JSON.stringify({ canceled: true }),
+                      });
                     }}
                   >
                     Cancel Training
@@ -888,7 +1048,7 @@
                 </button>
               </div>
 
-              <div className="status-bar">
+              <div className="status-bar status-bar-training">
                 <div>{connected ? (trainState.status === "training" ? "Training" + ".".repeat(trainingDotCount + 1) : trainStatus) : "Disconnected"}</div>
                 <div>
                   {connected
@@ -903,10 +1063,31 @@
                     : "Reconnect to see training status"}
                 </div>
               </div>
+              <div
+                style={{
+                  marginTop: "8px",
+                  padding: "8px 10px",
+                  background: "#1e293b",
+                  borderRadius: "8px",
+                  fontFamily: "monospace",
+                  fontSize: "0.75rem",
+                  color: "#e2e8f0",
+                  maxHeight: "126px",
+                  overflowY: "auto",
+                }}
+              >
+                {trainLog.length === 0 ? (
+                  <span style={{ color: "#94a3b8" }}>No training output yet</span>
+                ) : (
+                  trainLog.map((line, i) => (
+                    <div key={i} style={{ marginBottom: "2px" }}>{line}</div>
+                  ))
+                )}
+              </div>
             </div>
 
             {/* Test simulation card */}
-              <div className="card">
+            <div className="card card-simulation">
               <div className="header">
                 <div>
                   <div className="title">Test Simulation</div>
@@ -935,7 +1116,7 @@
                 </div>
               </div>
 
-              <div className="controls" style={{ alignItems: "center", flexWrap: "wrap" }}>
+              <div className="controls" style={{ alignItems: "center", flexWrap: "wrap", marginBottom: "6px" }}>
                 <label style={{ display: "flex", alignItems: "center", gap: "6px", fontSize: "0.85rem", color: "#4b5563" }}>
                   Steps:
                   <input
@@ -996,6 +1177,8 @@
                   />
                   <span style={{ minWidth: "32px" }}>{simSpeed}x</span>
                 </label>
+              </div>
+              <div className="controls" style={{ alignItems: "center", flexWrap: "wrap" }}>
                 <button
                   className="btn-primary"
                   onClick={handleStartSimulation}
@@ -1025,24 +1208,14 @@
 
               <div className="canvas-wrapper" ref={wrapperRef}>
                 <canvas id="sim-canvas" ref={canvasRef}></canvas>
-                {hoveredDroneId && testRunning && lastState && (
-                  <div
-                    className="drone-tooltip"
-                    style={{
-                      left: tooltipPos.x + 14,
-                      top: tooltipPos.y + 14,
-                    }}
-                  >
-                    {hoveredDroneId}
-                    <br />
-                    Reward (step): {typeof lastState.rewards?.[hoveredDroneId] === "number" ? lastState.rewards[hoveredDroneId].toFixed(3) : "—"}
-                    <br />
-                    Cumulative: conn {typeof lastState.cumulative_connectivity?.[hoveredDroneId] === "number" ? lastState.cumulative_connectivity[hoveredDroneId].toFixed(2) : "—"} · coll {typeof lastState.cumulative_collision?.[hoveredDroneId] === "number" ? lastState.cumulative_collision[hoveredDroneId].toFixed(2) : "—"} · border {typeof lastState.cumulative_border?.[hoveredDroneId] === "number" ? lastState.cumulative_border[hoveredDroneId].toFixed(2) : "—"} · total {typeof lastState.cumulative_total?.[hoveredDroneId] === "number" ? lastState.cumulative_total[hoveredDroneId].toFixed(2) : "—"}
-                    <br />
-                    Energy: {((lastState.energy?.[hoveredDroneId] ?? 0) * 100).toFixed(1)}%
-                    <br />
-                    Neighbors: {lastState.neighbors?.[hoveredDroneId] ?? "—"}
-                  </div>
+                {(hoveredDroneId || clickedDroneId) && testRunning && lastState && (
+                  <PerceptionTooltip
+                    droneId={hoveredDroneId || clickedDroneId}
+                    lastState={lastState}
+                    tooltipPos={tooltipPos}
+                    testPaused={testPaused}
+                    clickedDroneId={clickedDroneId}
+                  />
                 )}
               </div>
             </div>

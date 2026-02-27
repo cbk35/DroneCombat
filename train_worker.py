@@ -24,7 +24,7 @@ TRAIN_MODE_EVOLUTIONARY_SHARED = "evolutionary_shared"
 TRAIN_MODE_RLLIB = "rllib"
 
 
-def _run_evolutionary(data_dir: str, num_agents: int, progress_path: str, weights_path: str, stop_path: str):
+def _run_evolutionary(data_dir: str, num_agents: int, max_steps: int, progress_path: str, weights_path: str, stop_path: str):
     """Evolutionary training: per-drone policies, replicate top reward."""
     device_name = "CPU"
     use_gpu = torch.cuda.is_available()
@@ -55,12 +55,23 @@ def _run_evolutionary(data_dir: str, num_agents: int, progress_path: str, weight
         except Exception as e:
             print(f"[WORKER] Could not load weights, starting fresh: {e!r}", flush=True)
 
-    env = DroneSwarmEnv({"num_agents": num_agents, "max_steps": 300, "max_neighbors": 50})
+    env = DroneSwarmEnv({"num_agents": num_agents, "max_steps": max_steps, "max_neighbors": 50})
     mutation_std = 0.08
     top_fraction = 0.5
 
     episodes_per_eval = 10
     episode = 0
+    with open(progress_path, "w") as f:
+        json.dump({
+            "status": "training",
+            "train_mode": TRAIN_MODE_EVOLUTIONARY,
+            "episodes_total": 0,
+            "timesteps_total": 0,
+            "episode_reward_mean": 0.0,
+            "iteration": 0,
+            "device": device_name,
+            "log_line": "[WORKER] Evolutionary training started",
+        }, f)
     timesteps_total = 0
     reward_history: list[float] = []
 
@@ -132,6 +143,7 @@ def _run_evolutionary(data_dir: str, num_agents: int, progress_path: str, weight
         if len(reward_history) > 100:
             reward_history.pop(0)
 
+        log_line = f"[WORKER] ep={episode} ts={timesteps_total} reward={mean_reward:.2f} (avg of {episodes_per_eval} ep/eval)"
         progress = {
             "status": "training",
             "train_mode": TRAIN_MODE_EVOLUTIONARY,
@@ -140,6 +152,7 @@ def _run_evolutionary(data_dir: str, num_agents: int, progress_path: str, weight
             "episode_reward_mean": float(np.mean(reward_history)),
             "iteration": episode,
             "device": device_name,
+            "log_line": log_line,
         }
         with open(progress_path, "w") as f:
             json.dump(progress, f)
@@ -163,7 +176,7 @@ def _run_evolutionary(data_dir: str, num_agents: int, progress_path: str, weight
     return progress_path, device_name
 
 
-def _run_evolutionary_shared(data_dir: str, num_agents: int, progress_path: str, weights_path: str, stop_path: str):
+def _run_evolutionary_shared(data_dir: str, num_agents: int, max_steps: int, progress_path: str, weights_path: str, stop_path: str):
     """Evolutionary training with shared policy: population of policies, all drones use same policy per episode."""
     device_name = "CPU"
     use_gpu = torch.cuda.is_available()
@@ -201,12 +214,23 @@ def _run_evolutionary_shared(data_dir: str, num_agents: int, progress_path: str,
         except Exception as e:
             print(f"[WORKER] Could not load weights, starting fresh: {e!r}", flush=True)
 
-    env = DroneSwarmEnv({"num_agents": num_agents, "max_steps": 300, "max_neighbors": 50})
+    env = DroneSwarmEnv({"num_agents": num_agents, "max_steps": max_steps, "max_neighbors": 50})
     mutation_std = 0.12
     top_fraction = 0.5
     noise_std = 0.12
 
     generation = 0
+    with open(progress_path, "w") as f:
+        json.dump({
+            "status": "training",
+            "train_mode": TRAIN_MODE_EVOLUTIONARY_SHARED,
+            "episodes_total": 0,
+            "timesteps_total": 0,
+            "episode_reward_mean": 0.0,
+            "iteration": 0,
+            "device": device_name,
+            "log_line": "[WORKER] Evolutionary (shared) training started",
+        }, f)
     timesteps_total = 0
     reward_history: list[float] = []
 
@@ -265,6 +289,7 @@ def _run_evolutionary_shared(data_dir: str, num_agents: int, progress_path: str,
         mean_reward = sum(r for _, r in policy_rewards) / len(policy_rewards)
         best_reward = ranked[0][1]
 
+        log_line = f"[WORKER] gen={generation} ep={generation * population_size} ts={timesteps_total} reward={mean_reward:.2f} best={best_reward:.2f}"
         progress = {
             "status": "training",
             "train_mode": TRAIN_MODE_EVOLUTIONARY_SHARED,
@@ -273,6 +298,7 @@ def _run_evolutionary_shared(data_dir: str, num_agents: int, progress_path: str,
             "episode_reward_mean": float(np.mean(reward_history)),
             "iteration": generation,
             "device": device_name,
+            "log_line": log_line,
         }
         with open(progress_path, "w") as f:
             json.dump(progress, f)
@@ -301,7 +327,7 @@ def _run_evolutionary_shared(data_dir: str, num_agents: int, progress_path: str,
     return progress_path, device_name
 
 
-def _run_rllib(data_dir: str, num_agents: int, progress_path: str, weights_path: str, stop_path: str):
+def _run_rllib(data_dir: str, num_agents: int, max_steps: int, progress_path: str, weights_path: str, stop_path: str):
     """RLlib PPO training: shared policy across all drones."""
     import ray
     from ray.rllib.algorithms.ppo import PPOConfig
@@ -330,7 +356,7 @@ def _run_rllib(data_dir: str, num_agents: int, progress_path: str, weights_path:
         PPOConfig()
         .environment(
             env=DroneSwarmEnv,
-            env_config={"num_agents": num_agents, "max_steps": 300, "max_neighbors": 50},
+            env_config={"num_agents": num_agents, "max_steps": max_steps, "max_neighbors": 50},
             disable_env_checking=True,
         )
         .framework("torch")
@@ -380,6 +406,7 @@ def _run_rllib(data_dir: str, num_agents: int, progress_path: str, weights_path:
             "episode_reward_mean": 0.0,
             "iteration": 0,
             "device": device_name,
+            "log_line": "[WORKER] RLlib PPO training started",
         }, f)
 
     print("[WORKER] RLlib PPO training started!", flush=True)
@@ -410,6 +437,7 @@ def _run_rllib(data_dir: str, num_agents: int, progress_path: str, weights_path:
         if mean_reward == 0.0:
             mean_reward = float(result.get("episode_reward_mean") or result.get("episode_return_mean") or 0.0)
 
+        log_line = f"[WORKER] iter={iteration} ep={episodes} ts={timesteps} reward={mean_reward:.2f}"
         progress = {
             "status": "training",
             "train_mode": TRAIN_MODE_RLLIB,
@@ -418,6 +446,7 @@ def _run_rllib(data_dir: str, num_agents: int, progress_path: str, weights_path:
             "episode_reward_mean": mean_reward,
             "iteration": iteration,
             "device": device_name,
+            "log_line": log_line,
         }
         with open(progress_path, "w") as f:
             json.dump(progress, f)
@@ -447,6 +476,7 @@ def main():
     weights_path = os.path.join(data_dir, "train_weights.pkl")
     stop_path = os.path.join(data_dir, "train_stop.flag")
     num_agents = int(os.environ.get("SWARMCON_NUM_AGENTS", "8"))
+    max_steps = int(os.environ.get("SWARMCON_MAX_STEPS", "300"))
     train_mode = (os.environ.get("SWARMCON_TRAIN_MODE", "evolutionary")).lower().strip()
 
     if train_mode not in (TRAIN_MODE_EVOLUTIONARY, TRAIN_MODE_EVOLUTIONARY_SHARED, TRAIN_MODE_RLLIB):
@@ -455,14 +485,14 @@ def main():
     if os.path.exists(stop_path):
         os.remove(stop_path)
 
-    print(f"[WORKER] Training mode: {train_mode}", flush=True)
+    print(f"[WORKER] Training mode: {train_mode} num_agents={num_agents} max_steps={max_steps}", flush=True)
 
     if train_mode == TRAIN_MODE_RLLIB:
-        _run_rllib(data_dir, num_agents, progress_path, weights_path, stop_path)
+        _run_rllib(data_dir, num_agents, max_steps, progress_path, weights_path, stop_path)
     elif train_mode == TRAIN_MODE_EVOLUTIONARY_SHARED:
-        _run_evolutionary_shared(data_dir, num_agents, progress_path, weights_path, stop_path)
+        _run_evolutionary_shared(data_dir, num_agents, max_steps, progress_path, weights_path, stop_path)
     else:
-        _run_evolutionary(data_dir, num_agents, progress_path, weights_path, stop_path)
+        _run_evolutionary(data_dir, num_agents, max_steps, progress_path, weights_path, stop_path)
 
     try:
         with open(progress_path, "r") as f:
