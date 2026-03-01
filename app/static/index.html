@@ -2,6 +2,7 @@
 <html lang="en">
   <head>
     <meta charset="UTF-8" />
+    <link rel="icon" type="image/png" href="/static/favicon.png" />
     <title>Drone Swarm Connectivity Demo</title>
     <style>
       * {
@@ -118,18 +119,23 @@
         font-size: 0.75rem;
       }
       .canvas-wrapper {
+        position: relative;
         border-radius: 10px;
         overflow: hidden;
         border: 1px solid rgba(209, 213, 219, 0.8);
-        background: radial-gradient(circle at top, #e5e7eb, #ffffff);
+        background: #e8f0e8;
         width: 100%;
-        max-width: 466px;
+        max-width: 560px;
+        aspect-ratio: 1;
         margin: 0 auto;
       }
       #sim-canvas {
-        display: block;
+        position: absolute;
+        top: 0;
+        left: 0;
         width: 100%;
-        height: auto;
+        height: 100%;
+        display: block;
       }
       .drone-tooltip {
         position: fixed;
@@ -155,7 +161,7 @@
     <div id="root"></div>
 
     <script type="text/babel">
-      const { useEffect, useRef, useState } = React;
+      const { useEffect, useLayoutEffect, useRef, useState } = React;
 
       const FIELD_SIZE = 500.0;
       const COMM_RANGE = 100.0;  // coverage radius (meters)
@@ -220,8 +226,9 @@
         ctx.beginPath();
         ctx.arc(sx, sy, 3, 0, Math.PI * 2);
         ctx.fill();
+        // Draw only what this drone knows (from position_tables): green=connected, orange=disconnected
         Object.entries(table).forEach(([oid, pos]) => {
-          if (!pos || pos.length < 2) return;
+          if (oid === droneId || !pos || pos.length < 2) return;
           const [ox, oy] = worldToMiniMap(pos[0], pos[1], size);
           ctx.fillStyle = connSet.has(oid) ? "#22c55e" : "#f59e0b";
           ctx.beginPath();
@@ -233,7 +240,9 @@
       function drawStateToCanvas(state, canvas, trail) {
         if (!canvas) return;
         const ctx = canvas.getContext("2d");
-        ctx.clearRect(0, 0, canvas.width, canvas.height);
+        // Fill entire canvas with field background
+        ctx.fillStyle = "#e8f0e8";
+        ctx.fillRect(0, 0, canvas.width, canvas.height);
         if (!state || !state.positions) return;
 
         // Draw grid: major lines every 100m, with 5 minor lines (20m) inside each
@@ -345,19 +354,34 @@
 
       function PerceptionTooltip({ droneId, lastState, tooltipPos, testPaused, clickedDroneId }) {
         const mapRef = useRef(null);
-        const showMap = testPaused && clickedDroneId === droneId;
+        const tooltipRef = useRef(null);
+        const [style, setStyle] = useState({ left: tooltipPos.x + 14, top: tooltipPos.y + 14 });
+        const showMap = clickedDroneId === droneId;
         useEffect(() => {
           if (showMap && mapRef.current && lastState) {
             drawPerceptionMapToCanvas(lastState, droneId, mapRef.current);
           }
         }, [showMap, droneId, lastState]);
+        useLayoutEffect(() => {
+          const el = tooltipRef.current;
+          if (!el) return;
+          const rect = el.getBoundingClientRect();
+          const pad = 14;
+          const vw = window.innerWidth;
+          const vh = window.innerHeight;
+          let left = tooltipPos.x + pad;
+          let top = tooltipPos.y + pad;
+          if (left + rect.width > vw - 8) left = tooltipPos.x - rect.width - pad;
+          if (top + rect.height > vh - 8) top = tooltipPos.y - rect.height - pad;
+          if (left < 8) left = 8;
+          if (top < 8) top = 8;
+          setStyle({ left, top });
+        }, [tooltipPos.x, tooltipPos.y, showMap]);
         return (
           <div
+            ref={tooltipRef}
             className="drone-tooltip"
-            style={{
-              left: tooltipPos.x + 14,
-              top: tooltipPos.y + 14,
-            }}
+            style={style}
           >
             {droneId}
             <br />
@@ -372,7 +396,7 @@
               <>
                 <br />
                 <span style={{ fontSize: "0.7rem", color: "#94a3b8" }}>Perception (blue=self, green=connected, orange=last known)</span>
-                <canvas ref={mapRef} width={100} height={100} style={{ display: "block", marginTop: "4px", borderRadius: "4px", border: "1px solid #cbd5e1" }} />
+                <canvas ref={mapRef} width={180} height={180} style={{ display: "block", marginTop: "4px", borderRadius: "4px", border: "1px solid #cbd5e1" }} />
               </>
             )}
           </div>
@@ -570,7 +594,7 @@
             const canvas = canvasRef.current;
             const wrapper = wrapperRef.current;
             if (!canvas || !wrapper) return;
-            const displaySize = Math.min(wrapper.clientWidth, 466);
+            const displaySize = Math.min(wrapper.clientWidth, 560);
             const scale = Math.min(3, Math.max(2, window.devicePixelRatio || 1));
             canvas.width = displaySize * scale;
             canvas.height = displaySize * scale;
@@ -614,9 +638,8 @@
             if (testPaused) {
               setClickedDroneId(nearestId ? ((prev) => (prev === nearestId ? null : nearestId)) : null);
               if (nearestId) setTooltipPos({ x: e.clientX, y: e.clientY });
-              return;
             }
-            if (testRunning) return;
+            if (testRunning && !testPaused) return;
             if (nearestId) {
               dragRef.isDragging = true;
               dragRef.draggingId = nearestId;
@@ -664,14 +687,19 @@
               if (next.positions[dragRef.draggingId]) {
                 next.positions[dragRef.draggingId] = [wx, wy];
               }
+              dragRef.lastPositions = next.positions;
               drawStateToCanvas(next, canvas, trailRef.current);
               return next;
             });
           };
 
           const handleMouseUp = () => {
+            if (dragRef.isDragging && dragRef.draggingId && testPaused && dragRef.lastPositions && socketRef.current) {
+              socketRef.current.emit("test_set_positions", { positions: dragRef.lastPositions });
+            }
             dragRef.isDragging = false;
             dragRef.draggingId = null;
+            dragRef.lastPositions = null;
             setDraggingId(null);
           };
 
@@ -826,7 +854,7 @@
             } else {
               socketRef.current?.emit("test_pause");
               setTestPaused(true);
-              setSimStatus("Paused — right‑click drones to kill");
+              setSimStatus("Paused — drag to reposition, right‑click to kill");
             }
             return;
           }
@@ -1009,7 +1037,7 @@
                     ? "⏸ Pause Training"
                     : "▶ Start Training"}
                 </button>
-                {trainState.status === "training" && (
+                {(trainState.status === "training" || trainState.status === "paused") && (
                   <button
                     className="btn-outline"
                     onClick={async () => {
@@ -1072,7 +1100,7 @@
                   fontFamily: "monospace",
                   fontSize: "0.75rem",
                   color: "#e2e8f0",
-                  maxHeight: "126px",
+                  height: "220px",
                   overflowY: "auto",
                 }}
               >

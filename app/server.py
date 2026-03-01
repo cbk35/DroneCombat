@@ -77,6 +77,8 @@ class TrainingManager:
         self._test_abort_requested = False
         self._test_kill_requests: list[str] = []
         self._test_kill_lock = threading.Lock()
+        self._test_pending_positions: dict | None = None
+        self._test_positions_lock = threading.Lock()
         self._test_speed: float = 1.0  # 0.25 to 8.0, real-time simulation speed
         self._test_speed_lock = threading.Lock()
         self._warm_done_event = threading.Event()
@@ -370,13 +372,49 @@ class TrainingManager:
             f.write("1")
         if self._train_proc and self._train_proc.poll() is None:
             self._train_proc.wait(timeout=10)
-        if os.path.exists(_WEIGHTS_PATH):
+        if canceled and os.path.exists(_WEIGHTS_PATH):
             try:
                 os.remove(_WEIGHTS_PATH)
-                print("[TRAIN] Removed train_weights.pkl for fresh start", flush=True)
+                print("[TRAIN] Removed train_weights.pkl (canceled → fresh start next time)", flush=True)
             except Exception as e:
                 print(f"[TRAIN] Could not remove weights: {e}", flush=True)
         self._frozen_snapshot_weights = None
+
+        # Emit status so UI updates immediately (poll thread may have already exited)
+        if app.socketio is not None:
+            try:
+                p = {}
+                if os.path.exists(_PROGRESS_PATH):
+                    with open(_PROGRESS_PATH, "r") as f:
+                        p = json.load(f)
+                # When canceled, reset stats so UI shows fresh state
+                if canceled:
+                    emit_payload = {
+                        "status": "canceled",
+                        "train_mode": p.get("train_mode", self.get_train_mode()),
+                        "episode_reward_mean": 0.0,
+                        "timesteps_total": 0,
+                        "episodes_total": 0,
+                        "iteration": 0,
+                        "training_elapsed_seconds": 0,
+                        "device": p.get("device", "—"),
+                        "log_line": "[WORKER] Training canceled",
+                    }
+                else:
+                    emit_payload = {
+                        "status": "paused",
+                        "train_mode": p.get("train_mode", self.get_train_mode()),
+                        "episode_reward_mean": float(p.get("episode_reward_mean", 0)),
+                        "timesteps_total": self._last_train_stats.get("timesteps_total", 0),
+                        "episodes_total": self._last_train_stats.get("episodes_total", 0),
+                        "iteration": int(p.get("iteration", self._last_train_stats.get("iteration", 0))),
+                        "training_elapsed_seconds": int(time.time() - self._train_started_at) if self._train_started_at else 0,
+                        "device": p.get("device", "—"),
+                        "log_line": "[WORKER] Training paused",
+                    }
+                app.socketio.emit("train_status", emit_payload)
+            except Exception as e:
+                print(f"[TRAIN] stop_training emit error: {e}")
 
 
     def _poll_progress(self):
@@ -414,29 +452,40 @@ class TrainingManager:
             time.sleep(0.5)
 
         if app.socketio is not None:
-            mean_r = 0.0
-            device = "—"
-            train_mode = self.get_train_mode()
-            iteration = self._last_train_stats.get("iteration", 0)
-            elapsed = (
-                int(time.time() - self._train_started_at)
-                if self._train_started_at is not None
-                else 0
-            )
-            try:
-                if os.path.exists(_PROGRESS_PATH):
-                    with open(_PROGRESS_PATH, "r") as f:
-                        p = json.load(f)
-                    mean_r = float(p.get("episode_reward_mean", 0))
-                    device = p.get("device", "—")
-                    train_mode = p.get("train_mode", train_mode)
-                    iteration = int(p.get("iteration", iteration))
-            except Exception:
-                pass
-            app.socketio.emit(
-                "train_status",
-                {
-                    "status": "canceled" if self._train_canceled else "paused",
+            if self._train_canceled:
+                emit_payload = {
+                    "status": "canceled",
+                    "train_mode": self.get_train_mode(),
+                    "episode_reward_mean": 0.0,
+                    "timesteps_total": 0,
+                    "episodes_total": 0,
+                    "iteration": 0,
+                    "training_elapsed_seconds": 0,
+                    "device": "—",
+                    "log_line": "[WORKER] Training canceled",
+                }
+            else:
+                mean_r = 0.0
+                device = "—"
+                train_mode = self.get_train_mode()
+                iteration = self._last_train_stats.get("iteration", 0)
+                elapsed = (
+                    int(time.time() - self._train_started_at)
+                    if self._train_started_at is not None
+                    else 0
+                )
+                try:
+                    if os.path.exists(_PROGRESS_PATH):
+                        with open(_PROGRESS_PATH, "r") as f:
+                            p = json.load(f)
+                        mean_r = float(p.get("episode_reward_mean", 0))
+                        device = p.get("device", "—")
+                        train_mode = p.get("train_mode", train_mode)
+                        iteration = int(p.get("iteration", iteration))
+                except Exception:
+                    pass
+                emit_payload = {
+                    "status": "paused",
                     "train_mode": train_mode,
                     "episode_reward_mean": mean_r,
                     "timesteps_total": self._last_train_stats.get("timesteps_total", 0),
@@ -444,9 +493,9 @@ class TrainingManager:
                     "iteration": iteration,
                     "training_elapsed_seconds": elapsed,
                     "device": device,
-                    "log_line": "[WORKER] Training canceled" if self._train_canceled else "[WORKER] Training paused",
-                },
-            )
+                    "log_line": "[WORKER] Training paused",
+                }
+            app.socketio.emit("train_status", emit_payload)
 
     def snapshot_weights(self) -> Dict:
         """Return weights from the training worker (last saved checkpoint)."""
@@ -524,7 +573,7 @@ def reward_structure_route():
             {
                 "name": "border_penalty",
                 "description": "Penalty for staying near field edges",
-                "formula": "-18.0 * (BORDER_MARGIN - min_dist_to_border) / BORDER_MARGIN when within 20m of edge",
+                "formula": "-18.0 * (BORDER_MARGIN - min_dist_to_border) / BORDER_MARGIN when within 50m of edge",
                 "constants": {"border_margin_m": BORDER_MARGIN},
             },
         ],
@@ -823,8 +872,20 @@ def _run_test_simulation(
             for drone_id in to_kill:
                 if drone_id in env.lifetimes:
                     env.lifetimes[drone_id] = 0.0
-            # When paused: emit state and sleep until resumed
+            # When paused: emit state, apply position updates, sleep until resumed
             while manager._test_paused and not manager._test_abort_requested:
+                # Apply any position updates from client (drag-while-paused)
+                with manager._test_positions_lock:
+                    pending = manager._test_pending_positions
+                    manager._test_pending_positions = None
+                if pending:
+                    for aid, pos in pending.items():
+                        if aid in env.positions and len(pos) >= 2:
+                            arr = np.array([float(pos[0]), float(pos[1])], dtype=np.float32)
+                            env.positions[aid] = arr
+                            for oid in env.agents:
+                                if oid != aid:
+                                    env.position_tables[oid][aid] = arr.copy()
                 # Process any kills that came in while paused
                 with manager._test_kill_lock:
                     to_kill = list(manager._test_kill_requests)
@@ -940,10 +1001,25 @@ def _run_test_simulation(
 def on_connect():
     """Send current training status when client connects (e.g. page load or refresh)."""
     try:
+        # Only show "training" if process is actually running (avoid stale progress file after restart)
+        actually_running = (
+            manager._train_running.is_set()
+            and manager._train_proc is not None
+            and manager._train_proc.poll() is None
+        )
         if os.path.exists(_PROGRESS_PATH):
             with open(_PROGRESS_PATH, "r") as f:
                 p = json.load(f)
             status = p.get("status", "idle")
+            # If progress says training but process is dead, treat as paused/canceled (stale) and fix file
+            if status == "training" and not actually_running:
+                status = "canceled" if manager._train_canceled else "paused"
+                p["status"] = status
+                try:
+                    with open(_PROGRESS_PATH, "w") as f:
+                        json.dump(p, f)
+                except Exception:
+                    pass
             if status == "training":
                 elapsed = (
                     int(time.time() - manager._train_started_at)
@@ -963,6 +1039,32 @@ def on_connect():
                 if p.get("log_line"):
                     emit_data["log_line"] = p["log_line"]
                 app.socketio.emit("train_status", emit_data)
+            elif status in ("paused", "canceled"):
+                if status == "canceled":
+                    emit_data = {
+                        "status": "canceled",
+                        "train_mode": p.get("train_mode", manager.get_train_mode()),
+                        "episode_reward_mean": 0.0,
+                        "timesteps_total": 0,
+                        "episodes_total": 0,
+                        "iteration": 0,
+                        "training_elapsed_seconds": 0,
+                        "device": p.get("device", "—"),
+                        "log_line": "[WORKER] Training canceled",
+                    }
+                else:
+                    emit_data = {
+                        "status": "paused",
+                        "train_mode": p.get("train_mode", manager.get_train_mode()),
+                        "episode_reward_mean": float(p.get("episode_reward_mean", 0)),
+                        "timesteps_total": int(p.get("timesteps_total", 0)),
+                        "episodes_total": int(p.get("episodes_total", 0)),
+                        "iteration": int(p.get("iteration", 0)),
+                        "training_elapsed_seconds": 0,
+                        "device": p.get("device", "—"),
+                        "log_line": "[WORKER] Training paused",
+                    }
+                app.socketio.emit("train_status", emit_data)
     except Exception:
         pass
 
@@ -980,6 +1082,15 @@ def on_test_pause():
 @app.socketio.on("test_resume")
 def on_test_resume():
     manager._test_paused = False
+
+
+@app.socketio.on("test_set_positions")
+def on_test_set_positions(data):
+    """Update env positions when simulation is paused (after user drags drones)."""
+    positions = data.get("positions")
+    if isinstance(positions, dict):
+        with manager._test_positions_lock:
+            manager._test_pending_positions = positions
 
 
 @app.socketio.on("test_kill_drone")
@@ -1004,7 +1115,7 @@ def main():
         raise RuntimeError("SocketIO not initialized")
 
     # Run on localhost:4000
-    app.socketio.run(flask_app, host="0.0.0.0", port=4000)
+    app.socketio.run(flask_app, host="0.0.0.0", port=4000, allow_unsafe_werkzeug=True)
 
 
 if __name__ == "__main__":

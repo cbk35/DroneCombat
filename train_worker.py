@@ -352,18 +352,30 @@ def _run_rllib(data_dir: str, num_agents: int, max_steps: int, progress_path: st
     except Exception:
         use_gpu = False
 
+    env_config = {
+        "num_agents": num_agents,
+        "max_steps": max_steps,
+        "max_steps_min": max(50, max_steps // 4),
+        "max_steps_max": max_steps,
+        "max_neighbors": 50,
+        "reward_scale": 0.5,
+        "reward_border_only": True,  # TEMP: isolate border learning
+    }
     config = (
         PPOConfig()
         .environment(
             env=DroneSwarmEnv,
-            env_config={"num_agents": num_agents, "max_steps": max_steps, "max_neighbors": 50},
+            env_config=env_config,
             disable_env_checking=True,
         )
         .framework("torch")
         .api_stack(enable_rl_module_and_learner=False, enable_env_runner_and_connector_v2=False)
         .training(
-            train_batch_size=3200 if use_gpu else 2400,
-            lr=1e-4,
+            train_batch_size=6400 if use_gpu else 4800,
+            lr=3e-4,
+            entropy_coeff=0.01,
+            grad_clip=1.0,
+            vf_clip_param=50.0,
             model={"custom_model": "SwarmFlexModel", "_disable_preprocessor_api": True},
         )
         .multi_agent(
@@ -387,7 +399,9 @@ def _run_rllib(data_dir: str, num_agents: int, max_steps: int, progress_path: st
 
     algo = config.build()
 
-    if os.path.exists(weights_path):
+    # When reward_border_only: never load old weights (they encode connectivity-seeking).
+    # Start fresh so policy learns only from border penalties.
+    if not env_config.get("reward_border_only", False) and os.path.exists(weights_path):
         try:
             with open(weights_path, "rb") as f:
                 w = pickle.load(f)
@@ -396,6 +410,8 @@ def _run_rllib(data_dir: str, num_agents: int, max_steps: int, progress_path: st
                 print("[WORKER] Loaded RLlib weights for continue training", flush=True)
         except Exception as e:
             print(f"[WORKER] Could not load weights: {e!r}", flush=True)
+    elif env_config.get("reward_border_only", False):
+        print("[WORKER] reward_border_only: starting fresh (not loading old weights)", flush=True)
 
     with open(progress_path, "w") as f:
         json.dump({
