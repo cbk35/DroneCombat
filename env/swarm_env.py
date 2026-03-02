@@ -201,11 +201,12 @@ class DroneSwarmEnv(MultiAgentEnv):
                 ):
                     self.lifetimes[aid] = 0.0
                     self.lifetimes[oid] = 0.0
-                    penalty = self.COLLISION_DEATH_PENALTY * self.reward_scale
-                    self._cumulative_total[aid] = self._cumulative_total.get(aid, 0.0) + penalty
-                    self._cumulative_total[oid] = self._cumulative_total.get(oid, 0.0) + penalty
-                    self._cumulative_collision[aid] = self._cumulative_collision.get(aid, 0.0) + penalty
-                    self._cumulative_collision[oid] = self._cumulative_collision.get(oid, 0.0) + penalty
+                    if not self.reward_border_only:
+                        penalty = self.COLLISION_DEATH_PENALTY * self.reward_scale
+                        self._cumulative_total[aid] = self._cumulative_total.get(aid, 0.0) + penalty
+                        self._cumulative_total[oid] = self._cumulative_total.get(oid, 0.0) + penalty
+                        self._cumulative_collision[aid] = self._cumulative_collision.get(aid, 0.0) + penalty
+                        self._cumulative_collision[oid] = self._cumulative_collision.get(oid, 0.0) + penalty
                     collision_death_agents.add(aid)
                     collision_death_agents.add(oid)
                     any_dead = True
@@ -276,7 +277,8 @@ class DroneSwarmEnv(MultiAgentEnv):
             self._cumulative_total[aid] = self._cumulative_total.get(aid, 0.0) + rewards.get(aid, 0.0)
 
         num_active = sum(1 for aid in self.agents if self.lifetimes.get(aid, 0.0) > 0.0)
-        terminateds = {"__all__": num_active == 0 or self._step_count >= self.max_steps or k_connectivity_achieved}
+        end_on_k = k_connectivity_achieved and not self.reward_border_only
+        terminateds = {"__all__": num_active == 0 or self._step_count >= self.max_steps or end_on_k}
         truncateds = {"__all__": False}
         infos = {
             aid: {
@@ -296,7 +298,7 @@ class DroneSwarmEnv(MultiAgentEnv):
         We only know connected vs disconnected - not alive vs dead. Dead drones appear as
         disconnected (last known position, connected=0). Include ALL other drones in fixed
         order so slot count never changes when distant drones die (no info leak).
-        - own: [x, y, vx, vy, norm_energy, 0] (normalized)
+        - own: [x, y, vx, vy, norm_energy, norm_dist_to_border] (normalized; last = min_dist/BORDER_MARGIN, 0=at edge, 1=safe)
         - neighbors: ALL other drones in fixed order by id. Each slot [rel_x, rel_y, connected].
           - rel_x, rel_y: relative position (real if connected, last known if disconnected)
           - connected: 1 if in range, 0 if disconnected (dead drones appear disconnected)
@@ -310,14 +312,16 @@ class DroneSwarmEnv(MultiAgentEnv):
             vel = self.velocities[aid]
             table = self.position_tables.get(aid, {})
 
-            # Own state: position, velocity, energy
+            # Own state: position, velocity, energy, norm_dist_to_border
             remaining_energy = max(self.lifetimes.get(aid, 0.0), 0.0)
             norm_energy = min(1.0, remaining_energy / self.base_lifetime_sec)
             px = float(np.clip(pos[0], 0.0, self.field_size)) / self.field_size
             py = float(np.clip(pos[1], 0.0, self.field_size)) / self.field_size
             vx = float(np.clip(vel[0], -self.max_speed, self.max_speed)) / self.max_speed
             vy = float(np.clip(vel[1], -self.max_speed, self.max_speed)) / self.max_speed
-            own = np.array([px, py, vx, vy, norm_energy, 0.0], dtype=np.float32)
+            min_dist = min(pos[0], self.field_size - pos[0], pos[1], self.field_size - pos[1])
+            norm_dist_to_border = min(1.0, float(min_dist) / BORDER_MARGIN)  # 0=at edge, 1=safe
+            own = np.array([px, py, vx, vy, norm_energy, norm_dist_to_border], dtype=np.float32)
 
             # Include ALL other drones in fixed order (by id). Dead = disconnected (same rep).
             neighbors_list: list[tuple[float, float, float]] = []
@@ -431,6 +435,9 @@ class DroneSwarmEnv(MultiAgentEnv):
             border_penalty = 0.0
             if min_dist_to_border < BORDER_MARGIN:
                 border_penalty -= 18.0 * (BORDER_MARGIN - min_dist_to_border) / BORDER_MARGIN
+            else:
+                # Reward per step when safely away from borders (stronger signal for learning)
+                border_penalty += 0.08
 
             total = connectivity_reward + collision_penalty + border_penalty
             rewards[aid] = total

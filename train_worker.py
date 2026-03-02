@@ -55,7 +55,7 @@ def _run_evolutionary(data_dir: str, num_agents: int, max_steps: int, progress_p
         except Exception as e:
             print(f"[WORKER] Could not load weights, starting fresh: {e!r}", flush=True)
 
-    env = DroneSwarmEnv({"num_agents": num_agents, "max_steps": max_steps, "max_neighbors": 50})
+    env = DroneSwarmEnv({"num_agents": num_agents, "max_steps": max_steps, "max_neighbors": 50, "reward_border_only": True})
     mutation_std = 0.08
     top_fraction = 0.5
 
@@ -214,7 +214,7 @@ def _run_evolutionary_shared(data_dir: str, num_agents: int, max_steps: int, pro
         except Exception as e:
             print(f"[WORKER] Could not load weights, starting fresh: {e!r}", flush=True)
 
-    env = DroneSwarmEnv({"num_agents": num_agents, "max_steps": max_steps, "max_neighbors": 50})
+    env = DroneSwarmEnv({"num_agents": num_agents, "max_steps": max_steps, "max_neighbors": 50, "reward_border_only": True})
     mutation_std = 0.12
     top_fraction = 0.5
     noise_std = 0.12
@@ -359,7 +359,7 @@ def _run_rllib(data_dir: str, num_agents: int, max_steps: int, progress_path: st
         "max_steps_max": max_steps,
         "max_neighbors": 50,
         "reward_scale": 0.5,
-        "reward_border_only": True,  # TEMP: isolate border learning
+        "reward_border_only": True,  # TEMP: only border penalty (isolate for testing)
     }
     config = (
         PPOConfig()

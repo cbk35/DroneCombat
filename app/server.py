@@ -174,7 +174,7 @@ class TrainingManager:
         config = PPOConfig()
         config.environment(
             env=DroneSwarmEnv,
-            env_config={"num_agents": self.num_agents, "max_steps": 2000, "max_neighbors": 50},
+            env_config={"num_agents": self.num_agents, "max_steps": 2000, "max_neighbors": 50, "reward_border_only": True},
             disable_env_checking=True,
         )
         config.rollouts(num_rollout_workers=0)
@@ -741,6 +741,7 @@ def test_create_route():
         "max_steps": 2000,
         "base_lifetime_sec": base_lifetime_sec,
         "max_neighbors": 50,
+        "reward_border_only": True,
     })
     obs, _ = env.reset()
     state = env.get_state_for_viz()
@@ -847,6 +848,7 @@ def _run_test_simulation(
             "max_steps": 2000,
             "base_lifetime_sec": base_lifetime_sec,
             "max_neighbors": 50,
+            "reward_border_only": True,
         })
         options = {"positions": initial_positions} if initial_positions else None
         obs, _ = env.reset(options=options)

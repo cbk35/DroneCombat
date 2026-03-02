@@ -444,6 +444,7 @@
         const [trainingDotCount, setTrainingDotCount] = useState(0);
         const [trainLog, setTrainLog] = useState([]);
         const lastLogLineRef = useRef("");
+        const lastIterRef = useRef(-1);
 
         useEffect(() => {
           if (trainState.status !== "training") return;
@@ -498,10 +499,17 @@
             }
 
             const line = data.log_line;
-            if (line && line !== lastLogLineRef.current) {
-              lastLogLineRef.current = line;
-              setTrainLog((prev) => [...prev.slice(-99), line]);
+            if (!line) return;
+            const m = line.match(/iter=(\d+)/);
+            const iter = m ? parseInt(m[1], 10) : null;
+            if (iter != null) {
+              if (iter <= lastIterRef.current) return;
+              lastIterRef.current = iter;
+            } else if (line === lastLogLineRef.current) {
+              return;
             }
+            lastLogLineRef.current = line;
+            setTrainLog((prev) => [...prev.slice(-99), line]);
           });
 
           socket.on("test_state", (state) => {
@@ -806,6 +814,7 @@
             setTrainStatus("Starting training...");
             setTrainLog([]);
             lastLogLineRef.current = "";
+            lastIterRef.current = -1;
             await fetch("/train/start", {
               method: "POST",
               headers: { "Content-Type": "application/json" },
@@ -1100,7 +1109,7 @@
                   fontFamily: "monospace",
                   fontSize: "0.75rem",
                   color: "#e2e8f0",
-                  height: "220px",
+                  height: "360px",
                   overflowY: "auto",
                 }}
               >
@@ -1177,7 +1186,7 @@
                     disabled={testRunning}
                     min={60}
                     max={4000}
-                    step={60}
+                    step={100}
                     value={simBattery}
                     onChange={(e) => setSimBattery(Math.max(60, Math.min(4000, Number(e.target.value) || 600)))}
                     style={{ width: "68px", padding: "4px 8px", borderRadius: "6px", border: "1px solid #cbd5e1", fontSize: "0.85rem", opacity: testRunning ? 0.6 : 1, cursor: testRunning ? "not-allowed" : "text" }}
