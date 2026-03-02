@@ -17,6 +17,7 @@ import numpy as np
 import torch
 
 from env import DroneSwarmEnv
+from env.recording_env import RecordingDroneSwarmEnv
 from models.drone_policy import DronePolicy
 
 TRAIN_MODE_EVOLUTIONARY = "evolutionary"
@@ -30,6 +31,7 @@ def _run_evolutionary(data_dir: str, num_agents: int, max_steps: int, progress_p
     use_gpu = torch.cuda.is_available()
     if use_gpu:
         device_name = torch.cuda.get_device_name(0) or "GPU"
+    if use_gpu:
         print(f"[WORKER] GPU detected: {device_name}", flush=True)
     else:
         print("[WORKER] No GPU, using CPU", flush=True)
@@ -55,7 +57,7 @@ def _run_evolutionary(data_dir: str, num_agents: int, max_steps: int, progress_p
         except Exception as e:
             print(f"[WORKER] Could not load weights, starting fresh: {e!r}", flush=True)
 
-    env = DroneSwarmEnv({"num_agents": num_agents, "max_steps": max_steps, "max_neighbors": 50, "reward_border_only": True})
+    env = RecordingDroneSwarmEnv({"num_agents": num_agents, "max_steps": max_steps, "max_neighbors": 50, "reward_border_only": True})
     mutation_std = 0.08
     top_fraction = 0.5
 
@@ -143,7 +145,7 @@ def _run_evolutionary(data_dir: str, num_agents: int, max_steps: int, progress_p
         if len(reward_history) > 100:
             reward_history.pop(0)
 
-        log_line = f"[WORKER] ep={episode} ts={timesteps_total} reward={mean_reward:.2f} (avg of {episodes_per_eval} ep/eval)"
+        log_line = f"[WORKER] ep={episode} ts={timesteps_total} ep_return_mean={mean_reward:.2f} (avg of {episodes_per_eval} ep/eval)"
         progress = {
             "status": "training",
             "train_mode": TRAIN_MODE_EVOLUTIONARY,
@@ -171,7 +173,7 @@ def _run_evolutionary(data_dir: str, num_agents: int, max_steps: int, progress_p
             raise
 
         if episode % episodes_per_eval == 0:
-            print(f"[WORKER] ep={episode} ts={timesteps_total} reward={mean_reward:.2f} (avg of {episodes_per_eval} ep/eval)", flush=True)
+            print(f"[WORKER] ep={episode} ts={timesteps_total} ep_return_mean={mean_reward:.2f} (avg of {episodes_per_eval} ep/eval)", flush=True)
 
     return progress_path, device_name
 
@@ -182,6 +184,7 @@ def _run_evolutionary_shared(data_dir: str, num_agents: int, max_steps: int, pro
     use_gpu = torch.cuda.is_available()
     if use_gpu:
         device_name = torch.cuda.get_device_name(0) or "GPU"
+    if use_gpu:
         print(f"[WORKER] GPU detected: {device_name}", flush=True)
     else:
         print("[WORKER] No GPU, using CPU", flush=True)
@@ -214,7 +217,7 @@ def _run_evolutionary_shared(data_dir: str, num_agents: int, max_steps: int, pro
         except Exception as e:
             print(f"[WORKER] Could not load weights, starting fresh: {e!r}", flush=True)
 
-    env = DroneSwarmEnv({"num_agents": num_agents, "max_steps": max_steps, "max_neighbors": 50, "reward_border_only": True})
+    env = RecordingDroneSwarmEnv({"num_agents": num_agents, "max_steps": max_steps, "max_neighbors": 50, "reward_border_only": True})
     mutation_std = 0.12
     top_fraction = 0.5
     noise_std = 0.12
@@ -289,7 +292,7 @@ def _run_evolutionary_shared(data_dir: str, num_agents: int, max_steps: int, pro
         mean_reward = sum(r for _, r in policy_rewards) / len(policy_rewards)
         best_reward = ranked[0][1]
 
-        log_line = f"[WORKER] gen={generation} ep={generation * population_size} ts={timesteps_total} reward={mean_reward:.2f} best={best_reward:.2f}"
+        log_line = f"[WORKER] gen={generation} ep={generation * population_size} ts={timesteps_total} ep_return_mean={mean_reward:.2f} best={best_reward:.2f}"
         progress = {
             "status": "training",
             "train_mode": TRAIN_MODE_EVOLUTIONARY_SHARED,
@@ -322,7 +325,7 @@ def _run_evolutionary_shared(data_dir: str, num_agents: int, max_steps: int, pro
             raise
 
         if generation % 5 == 0:
-            print(f"[WORKER] gen={generation} ep={generation * population_size} ts={timesteps_total} reward={mean_reward:.2f} best={best_reward:.2f}", flush=True)
+            print(f"[WORKER] gen={generation} ep={generation * population_size} ts={timesteps_total} ep_return_mean={mean_reward:.2f} best={best_reward:.2f}", flush=True)
 
     return progress_path, device_name
 
@@ -355,8 +358,6 @@ def _run_rllib(data_dir: str, num_agents: int, max_steps: int, progress_path: st
     env_config = {
         "num_agents": num_agents,
         "max_steps": max_steps,
-        "max_steps_min": max(50, max_steps // 4),
-        "max_steps_max": max_steps,
         "max_neighbors": 50,
         "reward_scale": 0.5,
         "reward_border_only": True,  # TEMP: only border penalty (isolate for testing)
@@ -364,7 +365,7 @@ def _run_rllib(data_dir: str, num_agents: int, max_steps: int, progress_path: st
     config = (
         PPOConfig()
         .environment(
-            env=DroneSwarmEnv,
+            env=RecordingDroneSwarmEnv,
             env_config=env_config,
             disable_env_checking=True,
         )
@@ -383,8 +384,9 @@ def _run_rllib(data_dir: str, num_agents: int, max_steps: int, progress_path: st
             policy_mapping_fn=lambda agent_id, *args, **kwargs: "shared_policy",
         )
     )
+    num_env_runners = 4
     try:
-        config = config.env_runners(num_env_runners=4)
+        config = config.env_runners(num_env_runners=num_env_runners)
     except Exception:
         pass
 
@@ -441,19 +443,23 @@ def _run_rllib(data_dir: str, num_agents: int, max_steps: int, progress_path: st
 
         episodes = int(result.get("episodes_total") or result.get("num_episodes") or result.get("training_iteration", 0) or 0)
         timesteps = int(result.get("agent_timesteps_total", result.get("timesteps_total", 0)) or 0)
-        mean_reward = 0.0
+        raw_return = 0.0
+        from_agent_returns = False
         er = result.get("env_runners") or {}
         if isinstance(er, dict):
-            mean_reward = float(er.get("episode_return_mean") or er.get("episode_reward_mean") or 0.0)
-        if mean_reward == 0.0:
+            raw_return = float(er.get("episode_return_mean") or er.get("episode_reward_mean") or 0.0)
+        if raw_return == 0.0:
             ar = er.get("agent_episode_returns_mean") or {}
             if isinstance(ar, dict) and ar:
                 vals = [float(v) for v in ar.values() if v is not None]
-                mean_reward = sum(vals) / len(vals) if vals else 0.0
-        if mean_reward == 0.0:
-            mean_reward = float(result.get("episode_reward_mean") or result.get("episode_return_mean") or 0.0)
+                raw_return = sum(vals) / len(vals) if vals else 0.0
+                from_agent_returns = True
+        if raw_return == 0.0:
+            raw_return = float(result.get("episode_reward_mean") or result.get("episode_return_mean") or 0.0)
+        # RLlib multi-agent episode_return is sum of all agents; convert to mean per agent for comparability
+        mean_reward = raw_return if from_agent_returns else (raw_return / num_agents if num_agents > 0 else raw_return)
 
-        log_line = f"[WORKER] iter={iteration} ep={episodes} ts={timesteps} reward={mean_reward:.2f}"
+        log_line = f"[WORKER] iter={iteration} ep={episodes} ts={timesteps} envs={num_env_runners} ep_return_mean={mean_reward:.2f}"
         progress = {
             "status": "training",
             "train_mode": TRAIN_MODE_RLLIB,
@@ -481,7 +487,7 @@ def _run_rllib(data_dir: str, num_agents: int, max_steps: int, progress_path: st
             raise
 
         if iteration % 5 == 0:
-            print(f"[WORKER] iter={iteration} ep={episodes} ts={timesteps} reward={mean_reward:.2f}", flush=True)
+            print(f"[WORKER] iter={iteration} ep={episodes} ts={timesteps} envs={num_env_runners} ep_return_mean={mean_reward:.2f}", flush=True)
 
     return progress_path, device_name
 
@@ -510,14 +516,20 @@ def main():
     else:
         _run_evolutionary(data_dir, num_agents, max_steps, progress_path, weights_path, stop_path)
 
+    canceled_flag = os.path.join(data_dir, "train_canceled.flag")
     try:
         with open(progress_path, "r") as f:
             progress = json.load(f)
     except Exception:
         progress = {}
-    progress["status"] = "paused"
+    progress["status"] = "canceled" if os.path.exists(canceled_flag) else "paused"
     with open(progress_path, "w") as f:
         json.dump(progress, f)
+    if os.path.exists(canceled_flag):
+        try:
+            os.remove(canceled_flag)
+        except OSError:
+            pass
 
     print("[WORKER] Done", flush=True)
 

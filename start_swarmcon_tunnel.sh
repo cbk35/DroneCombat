@@ -15,7 +15,8 @@ _start_with_tmux() {
   TMUX_CMD="tmux -2"
   $TMUX_CMD kill-session -t "$SESSION" 2>/dev/null || true
   $TMUX_CMD new-session -d -s "$SESSION" -n "app"
-  $TMUX_CMD send-keys -t "$SESSION:app" "cd /home/coder && python3 run.py" C-m
+  # SWARMCON_TRAIN_HOST=localhost: run training via SSH so worker uses server GPU (fresh login env)
+  $TMUX_CMD send-keys -t "$SESSION:app" "cd /home/coder && SWARMCON_TRAIN_HOST=localhost python3 run.py" C-m
   for i in {1..60}; do
     if curl -s -o /dev/null -w "%{http_code}" http://127.0.0.1:4000/ 2>/dev/null | grep -qE "200|302|301"; then
       echo "SwarmCon is up!"
@@ -39,7 +40,7 @@ _start_without_tmux() {
   sleep 2
 
   echo "Starting SwarmCon app (port 4000)..."
-  python3 run.py > /tmp/swarmcon_app.log 2>&1 &
+  SWARMCON_TRAIN_HOST=localhost python3 run.py > /tmp/swarmcon_app.log 2>&1 &
   echo $! > "$APP_PIDFILE"
 
   echo "Waiting for SwarmCon to start (Ray init can take 30-60s)..."
@@ -84,6 +85,7 @@ echo ""
 echo "=== SwarmCon + ngrok Tunnel Started ==="
 echo "  - App: http://127.0.0.1:4000"
 echo "  - ngrok dashboard: http://127.0.0.1:4040"
+echo "  - Training runs on this server via SSH (SWARMCON_TRAIN_HOST=localhost)"
 echo ""
 echo "If ERR_SSL_PROTOCOL_ERROR in browser: try different network, incognito mode, or"
 echo "  add header 'ngrok-skip-browser-warning: 1' (e.g. via ModHeader extension)"

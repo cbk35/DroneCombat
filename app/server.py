@@ -29,7 +29,62 @@ _PROJECT_ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 _PROGRESS_PATH = os.path.join(_PROJECT_ROOT, "train_progress.json")
 _WEIGHTS_PATH = os.path.join(_PROJECT_ROOT, "train_weights.pkl")
 _STOP_PATH = os.path.join(_PROJECT_ROOT, "train_stop.flag")
+_CANCELED_FLAG_PATH = os.path.join(_PROJECT_ROOT, "train_canceled.flag")
 _CONFIG_PATH = os.path.join(_PROJECT_ROOT, "train_config.json")
+_RECORD_FLAG_PATH = os.path.join(_PROJECT_ROOT, "record_episode.flag")
+_RECORD_TRACE_PATH = os.path.join(_PROJECT_ROOT, "recorded_episode.jsonl")
+
+
+def _read_file_on_host(path: str, host: str, remote_root: str) -> str | None:
+    """Read file contents; when host is set, read via ssh from remote_root."""
+    if not host:
+        try:
+            with open(path, "r") as f:
+                return f.read()
+        except OSError:
+            return None
+    try:
+        rel = os.path.relpath(path, _PROJECT_ROOT)
+        remote_path = os.path.join(remote_root, rel).replace("\\", "/")
+    except ValueError:
+        return None
+    try:
+        result = subprocess.run(
+            ["ssh", "-o", "BatchMode=yes", "-o", "ConnectTimeout=3", host, f"cat {remote_path!r}"],
+            capture_output=True,
+            text=True,
+            timeout=5,
+        )
+        return result.stdout if result.returncode == 0 else None
+    except Exception:
+        return None
+
+
+def _weights_path_on_host(manager: "TrainingManager") -> str:
+    """Return path to weights file (local or remote)."""
+    if manager._train_host:
+        return os.path.join(manager._train_remote_path, "train_weights.pkl").replace("\\", "/")
+    return _WEIGHTS_PATH
+
+
+def _load_progress(manager: "TrainingManager") -> dict | None:
+    """Load train_progress.json from local or remote host."""
+    raw = _read_file_on_host(_PROGRESS_PATH, manager._train_host, manager._train_remote_path)
+    if not raw:
+        return None
+    try:
+        return json.loads(raw)
+    except json.JSONDecodeError:
+        return None
+
+
+def _device_display(device: str, manager: "TrainingManager") -> str:
+    """Format device string for UI; append host when training runs remotely."""
+    if not device or device == "—":
+        return device
+    if manager._train_host:
+        return f"{device} on {manager._train_host}"
+    return device
 
 
 def _remove_weights_on_exit():
@@ -87,6 +142,8 @@ class TrainingManager:
         self._frozen_train_mode: str | None = None  # mode of current snapshot
         self._train_started_at: float | None = None  # time.time() when training started
         self._train_canceled: bool = False  # True if user clicked Cancel (vs Pause)
+        self._train_host: str = ""  # When set, worker runs on this host via SSH
+        self._train_remote_path: str = ""  # Project root on remote host
 
     def get_train_mode(self) -> str:
         """Current training mode: from config, progress, or inferred from weights. Default evolutionary."""
@@ -307,19 +364,67 @@ class TrainingManager:
 
         if os.path.exists(_STOP_PATH):
             os.remove(_STOP_PATH)
+        if os.path.exists(_CANCELED_FLAG_PATH):
+            os.remove(_CANCELED_FLAG_PATH)
         self._train_canceled = False
 
-        with open(_PROGRESS_PATH, "w") as f:
-            json.dump({
-                "status": "training",
-                "train_mode": train_mode,
-                "episodes_total": 0,
-                "timesteps_total": 0,
-                "episode_reward_mean": 0.0,
-                "iteration": 0,
-                "device": "—",
-                "log_line": f"[WORKER] Starting {train_mode} training…",
-            }, f)
+        train_host = os.environ.get("SWARMCON_TRAIN_HOST", "").strip()
+        remote_path = os.environ.get("SWARMCON_TRAIN_REMOTE_PATH", _PROJECT_ROOT).strip() or _PROJECT_ROOT
+        # Verify SSH works before using it; fall back to local if not
+        if train_host:
+            try:
+                r = subprocess.run(
+                    ["ssh", "-o", "BatchMode=yes", "-o", "ConnectTimeout=3", train_host, "true"],
+                    capture_output=True,
+                    timeout=5,
+                )
+                if r.returncode != 0:
+                    print(f"[TRAIN] SSH to {train_host} failed (rc={r.returncode}), running worker locally", flush=True)
+                    train_host = ""
+            except Exception as e:
+                print(f"[TRAIN] SSH to {train_host} failed: {e}, running worker locally", flush=True)
+                train_host = ""
+        self._train_host = train_host
+        self._train_remote_path = remote_path
+
+        if train_host:
+            remote_canceled = os.path.join(remote_path, "train_canceled.flag").replace("\\", "/")
+            subprocess.run(
+                ["ssh", "-o", "BatchMode=yes", "-o", "ConnectTimeout=3", train_host, f"rm -f {remote_canceled!r}"],
+                capture_output=True,
+                timeout=5,
+            )
+
+        initial_progress = {
+            "status": "training",
+            "train_mode": train_mode,
+            "episodes_total": 0,
+            "timesteps_total": 0,
+            "episode_reward_mean": 0.0,
+            "iteration": 0,
+            "device": "—",
+            "log_line": f"[WORKER] Starting {train_mode} training…",
+        }
+        if train_host:
+            try:
+                import tempfile
+                with tempfile.NamedTemporaryFile(mode="w", suffix=".json", delete=False) as tf:
+                    json.dump(initial_progress, tf)
+                    tmp_path = tf.name
+                try:
+                    remote_progress = os.path.join(remote_path, "train_progress.json").replace("\\", "/")
+                    subprocess.run(
+                        ["scp", "-o", "BatchMode=yes", "-o", "ConnectTimeout=3", tmp_path, f"{train_host}:{remote_progress}"],
+                        capture_output=True,
+                        timeout=10,
+                    )
+                finally:
+                    os.unlink(tmp_path)
+            except Exception as e:
+                print(f"[TRAIN] Failed to write initial progress on {train_host}: {e}")
+        else:
+            with open(_PROGRESS_PATH, "w") as f:
+                json.dump(initial_progress, f)
 
         cfg = self._load_config()
         max_steps = max(50, min(10000, int(cfg.get("max_steps", 300))))
@@ -332,15 +437,27 @@ class TrainingManager:
         env["SWARMCON_TRAIN_MODE"] = train_mode
 
         self._train_started_at = time.time()
-        print(f"[TRAIN] Spawning training subprocess (mode={train_mode})...")
-        self._train_proc = subprocess.Popen(
-            [sys.executable, worker_script],
-            cwd=_PROJECT_ROOT,
-            env=env,
-            # Let worker print to same terminal for visibility
-            stdout=None,
-            stderr=None,
-        )
+        if train_host:
+            # Run worker on remote host via SSH so it uses the server's GPU, not any inherited local env
+            env["SWARMCON_DATA_DIR"] = remote_path
+            env_str = " ".join(f'{k}="{v}"' for k, v in env.items() if k.startswith("SWARMCON_"))
+            cmd = ["ssh", "-o", "BatchMode=yes", "-o", "ConnectTimeout=5", train_host, f"cd {remote_path} && {env_str} {sys.executable} train_worker.py"]
+            print(f"[TRAIN] Spawning training on {train_host} via SSH (mode={train_mode})...", flush=True)
+            self._train_proc = subprocess.Popen(
+                cmd,
+                cwd=_PROJECT_ROOT,
+                stdout=None,
+                stderr=None,
+            )
+        else:
+            print(f"[TRAIN] Spawning training subprocess (mode={train_mode})...", flush=True)
+            self._train_proc = subprocess.Popen(
+                [sys.executable, worker_script],
+                cwd=_PROJECT_ROOT,
+                env=env,
+                stdout=None,
+                stderr=None,
+            )
 
         self._train_running.set()
 
@@ -368,25 +485,64 @@ class TrainingManager:
         self._train_canceled = canceled
         print("[TRAIN] stop_training: writing stop flag" + (" (canceled)" if canceled else " (paused)"))
         self._train_running.clear()
-        with open(_STOP_PATH, "w") as f:
-            f.write("1")
+        # Persist canceled state before stop flag so worker writes "canceled" to progress on exit
+        if canceled:
+            if self._train_host:
+                try:
+                    remote_flag = os.path.join(self._train_remote_path, "train_canceled.flag").replace("\\", "/")
+                    subprocess.run(
+                        ["ssh", "-o", "BatchMode=yes", "-o", "ConnectTimeout=3", self._train_host, f"touch {remote_flag!r}"],
+                        capture_output=True,
+                        timeout=5,
+                    )
+                except Exception:
+                    pass
+            else:
+                try:
+                    with open(_CANCELED_FLAG_PATH, "w") as _:
+                        pass
+                except OSError:
+                    pass
+        if self._train_host:
+            try:
+                remote_stop = os.path.join(self._train_remote_path, "train_stop.flag").replace("\\", "/")
+                subprocess.run(
+                    ["ssh", "-o", "BatchMode=yes", "-o", "ConnectTimeout=3", self._train_host, f"echo 1 > {remote_stop!r}"],
+                    capture_output=True,
+                    timeout=5,
+                )
+            except Exception as e:
+                print(f"[TRAIN] Failed to write stop flag on {self._train_host}: {e}")
+        else:
+            with open(_STOP_PATH, "w") as f:
+                f.write("1")
         if self._train_proc and self._train_proc.poll() is None:
             self._train_proc.wait(timeout=10)
-        if canceled and os.path.exists(_WEIGHTS_PATH):
-            try:
-                os.remove(_WEIGHTS_PATH)
-                print("[TRAIN] Removed train_weights.pkl (canceled → fresh start next time)", flush=True)
-            except Exception as e:
-                print(f"[TRAIN] Could not remove weights: {e}", flush=True)
-        self._frozen_snapshot_weights = None
+        if canceled:
+            if self._train_host:
+                try:
+                    remote_weights = _weights_path_on_host(self)
+                    subprocess.run(
+                        ["ssh", "-o", "BatchMode=yes", "-o", "ConnectTimeout=3", self._train_host, f"rm -f {remote_weights!r}"],
+                        capture_output=True,
+                        timeout=5,
+                    )
+                    print("[TRAIN] Removed train_weights.pkl on remote (canceled → fresh start next time)", flush=True)
+                except Exception as e:
+                    print(f"[TRAIN] Could not remove weights on remote: {e}", flush=True)
+            elif os.path.exists(_WEIGHTS_PATH):
+                try:
+                    os.remove(_WEIGHTS_PATH)
+                    print("[TRAIN] Removed train_weights.pkl (canceled → fresh start next time)", flush=True)
+                except Exception as e:
+                    print(f"[TRAIN] Could not remove weights: {e}", flush=True)
+            self._frozen_snapshot_weights = None
+            self.invalidate_test_algo_cache()
 
         # Emit status so UI updates immediately (poll thread may have already exited)
         if app.socketio is not None:
             try:
-                p = {}
-                if os.path.exists(_PROGRESS_PATH):
-                    with open(_PROGRESS_PATH, "r") as f:
-                        p = json.load(f)
+                p = _load_progress(self) or {}
                 # When canceled, reset stats so UI shows fresh state
                 if canceled:
                     emit_payload = {
@@ -397,7 +553,7 @@ class TrainingManager:
                         "episodes_total": 0,
                         "iteration": 0,
                         "training_elapsed_seconds": 0,
-                        "device": p.get("device", "—"),
+                        "device": _device_display(p.get("device", "—"), self),
                         "log_line": "[WORKER] Training canceled",
                     }
                 else:
@@ -409,7 +565,7 @@ class TrainingManager:
                         "episodes_total": self._last_train_stats.get("episodes_total", 0),
                         "iteration": int(p.get("iteration", self._last_train_stats.get("iteration", 0))),
                         "training_elapsed_seconds": int(time.time() - self._train_started_at) if self._train_started_at else 0,
-                        "device": p.get("device", "—"),
+                        "device": _device_display(p.get("device", "—"), self),
                         "log_line": "[WORKER] Training paused",
                     }
                 app.socketio.emit("train_status", emit_payload)
@@ -420,9 +576,8 @@ class TrainingManager:
     def _poll_progress(self):
         while self._train_running.is_set() and self._train_proc and self._train_proc.poll() is None:
             try:
-                if os.path.exists(_PROGRESS_PATH):
-                    with open(_PROGRESS_PATH, "r") as f:
-                        progress = json.load(f)
+                progress = _load_progress(self)
+                if progress:
                     self._last_train_stats = {
                         "episodes_total": int(progress.get("episodes_total", 0)),
                         "timesteps_total": int(progress.get("timesteps_total", 0)),
@@ -442,7 +597,7 @@ class TrainingManager:
                             "episodes_total": self._last_train_stats["episodes_total"],
                             "iteration": self._last_train_stats["iteration"],
                             "training_elapsed_seconds": elapsed,
-                            "device": progress.get("device", "—"),
+                            "device": _device_display(progress.get("device", "—"), self),
                         }
                         if progress.get("log_line"):
                             emit_data["log_line"] = progress["log_line"]
@@ -475,15 +630,16 @@ class TrainingManager:
                     else 0
                 )
                 try:
-                    if os.path.exists(_PROGRESS_PATH):
-                        with open(_PROGRESS_PATH, "r") as f:
-                            p = json.load(f)
+                    p = _load_progress(self)
+                    if p:
                         mean_r = float(p.get("episode_reward_mean", 0))
-                        device = p.get("device", "—")
+                        device = _device_display(p.get("device", "—"), self)
                         train_mode = p.get("train_mode", train_mode)
                         iteration = int(p.get("iteration", iteration))
+                    else:
+                        device = "—"
                 except Exception:
-                    pass
+                    device = "—"
                 emit_payload = {
                     "status": "paused",
                     "train_mode": train_mode,
@@ -499,6 +655,30 @@ class TrainingManager:
 
     def snapshot_weights(self) -> Dict:
         """Return weights from the training worker (last saved checkpoint)."""
+        if self._train_host:
+            try:
+                import tempfile
+                remote_path = _weights_path_on_host(self)
+                with tempfile.NamedTemporaryFile(delete=False, suffix=".pkl") as tf:
+                    tmp_path = tf.name
+                try:
+                    result = subprocess.run(
+                        ["scp", "-o", "BatchMode=yes", "-o", "ConnectTimeout=5", f"{self._train_host}:{remote_path}", tmp_path],
+                        capture_output=True,
+                        timeout=15,
+                    )
+                    if result.returncode != 0:
+                        return {}
+                    with open(tmp_path, "rb") as f:
+                        return pickle.load(f)
+                finally:
+                    try:
+                        os.unlink(tmp_path)
+                    except OSError:
+                        pass
+            except Exception as e:
+                print(f"[TEST] Failed to fetch weights from {self._train_host}: {e}", flush=True)
+                return {}
         if not os.path.exists(_WEIGHTS_PATH):
             return {}
         try:
@@ -515,9 +695,8 @@ class TrainingManager:
     def get_last_train_stats(self) -> Dict[str, int | float]:
         """Return latest known training stats from progress file."""
         try:
-            if os.path.exists(_PROGRESS_PATH):
-                with open(_PROGRESS_PATH, "r") as f:
-                    p = json.load(f)
+            p = _load_progress(self)
+            if p:
                 return {
                     "episodes_total": int(p.get("episodes_total", 0)),
                     "timesteps_total": int(p.get("timesteps_total", 0)),
@@ -528,6 +707,19 @@ class TrainingManager:
 
     def has_trained_weights(self) -> bool:
         """True if we have weights from at least one training iteration."""
+        if self._train_canceled:
+            return False
+        if self._train_host:
+            try:
+                remote_path = _weights_path_on_host(self)
+                result = subprocess.run(
+                    ["ssh", "-o", "BatchMode=yes", "-o", "ConnectTimeout=3", self._train_host, f"test -f {remote_path!r}"],
+                    capture_output=True,
+                    timeout=5,
+                )
+                return result.returncode == 0
+            except Exception:
+                return False
         return os.path.exists(_WEIGHTS_PATH)
 
     def invalidate_test_algo_cache(self) -> None:
@@ -591,10 +783,12 @@ def train_config_route():
     """GET: current config. POST: set train_mode, num_agents, max_steps before starting training."""
     if request.method == "GET":
         cfg = manager.get_train_config()
+        train_host = os.environ.get("SWARMCON_TRAIN_HOST", "").strip()
         return jsonify({
             "train_mode": cfg["train_mode"],
             "num_agents": cfg["num_agents"],
             "max_steps": cfg["max_steps"],
+            "train_host": train_host or None,
             "available_modes": [TRAIN_MODE_EVOLUTIONARY, TRAIN_MODE_EVOLUTIONARY_SHARED, TRAIN_MODE_RLLIB],
         })
     data = request.json or {}
@@ -763,6 +957,7 @@ def run_test_route():
     num_agents = int(data.get("num_agents", manager.num_agents))
     base_lifetime_sec = float(data.get("base_lifetime_sec", 600.0))
     initial_positions = data.get("positions")  # optional: { "drone_0": [x,y], ... }
+    run_one_episode = bool(data.get("run_one_episode", False))
     with manager._test_speed_lock:
         manager._test_speed = max(0.25, min(8.0, float(data.get("speed", 1.0))))
     print(f"[TEST] /test/run called with num_steps={num_steps}, num_agents={num_agents}, base_lifetime_sec={base_lifetime_sec}, has_positions={bool(initial_positions)}")
@@ -807,11 +1002,12 @@ def run_test_route():
             origin_stats,
             initial_positions,
             base_lifetime_sec,
+            run_one_episode,
         )
     else:
         thread = threading.Thread(
             target=_run_test_simulation,
-            args=(inf_mode, inf_obj, num_steps, num_agents, origin_stats, initial_positions, base_lifetime_sec),
+            args=(inf_mode, inf_obj, num_steps, num_agents, origin_stats, initial_positions, base_lifetime_sec, run_one_episode),
             daemon=True,
         )
         thread.start()
@@ -829,6 +1025,164 @@ def run_test_route():
     return jsonify({"status": "test_started"})
 
 
+@flask_app.route("/test/observe-training-episode", methods=["POST"])
+def observe_training_episode_route():
+    """
+    Request to record and replay the next training episode.
+    Creates record_episode.flag so RecordingDroneSwarmEnv will capture one episode.
+    Streaming is done via SocketIO events (test_start, test_state, test_done).
+    """
+    actually_running = (
+        manager._train_running.is_set()
+        and manager._train_proc is not None
+        and manager._train_proc.poll() is None
+    )
+    if not actually_running:
+        return (
+            jsonify(
+                {
+                    "status": "error",
+                    "message": "Training must be running to observe a training episode.",
+                }
+            ),
+            400,
+        )
+    try:
+        if manager._train_host:
+            remote_flag = os.path.join(manager._train_remote_path, "record_episode.flag").replace("\\", "/")
+            result = subprocess.run(
+                ["ssh", "-o", "BatchMode=yes", "-o", "ConnectTimeout=3", manager._train_host, f"touch {remote_flag!r}"],
+                capture_output=True,
+                timeout=5,
+            )
+            if result.returncode != 0:
+                return jsonify({"status": "error", "message": f"Failed to create record flag on {manager._train_host}"}), 500
+        else:
+            with open(_RECORD_FLAG_PATH, "w") as _:
+                pass
+    except OSError as e:
+        return (
+            jsonify({"status": "error", "message": f"Failed to create record flag: {e}"}),
+            500,
+        )
+    if app.socketio is not None:
+        app.socketio.start_background_task(_replay_recorded_episode)
+    else:
+        thread = threading.Thread(target=_replay_recorded_episode, daemon=True)
+        thread.start()
+    return jsonify({"status": "recording_requested"})
+
+
+def _remote_file_exists(host: str, remote_path: str) -> bool:
+    """Check if file exists on remote host."""
+    try:
+        result = subprocess.run(
+            ["ssh", "-o", "BatchMode=yes", "-o", "ConnectTimeout=3", host, f"test -f {remote_path!r}"],
+            capture_output=True,
+            timeout=5,
+        )
+        return result.returncode == 0
+    except Exception:
+        return False
+
+
+def _replay_recorded_episode():
+    """Poll for recorded_episode.jsonl and replay states via SocketIO."""
+    max_wait = 90.0
+    poll_interval = 0.5
+    elapsed = 0.0
+    host = manager._train_host
+    remote_root = manager._train_remote_path
+    trace_path = os.path.join(remote_root, "recorded_episode.jsonl").replace("\\", "/") if host else _RECORD_TRACE_PATH
+    flag_path = os.path.join(remote_root, "record_episode.flag").replace("\\", "/") if host else _RECORD_FLAG_PATH
+
+    def trace_exists():
+        return _remote_file_exists(host, trace_path) if host else os.path.exists(_RECORD_TRACE_PATH)
+
+    def flag_exists():
+        return _remote_file_exists(host, flag_path) if host else os.path.exists(_RECORD_FLAG_PATH)
+
+    # Wait for trace file to appear (recording started)
+    while elapsed < max_wait:
+        if trace_exists():
+            break
+        time.sleep(poll_interval)
+        elapsed += poll_interval
+    if not trace_exists():
+        print("[TEST] observe-training-episode: trace file never appeared")
+        if app.socketio is not None:
+            app.socketio.emit("test_done", {"done": True, "aborted": True})
+        return
+    # Wait for flag to be removed (episode finished, trace complete)
+    elapsed = 0.0
+    while elapsed < max_wait:
+        if not flag_exists():
+            break
+        time.sleep(poll_interval)
+        elapsed += poll_interval
+    if flag_exists():
+        print("[TEST] observe-training-episode: episode did not finish in time")
+        if app.socketio is not None:
+            app.socketio.emit("test_done", {"done": True, "aborted": True})
+        return
+    try:
+        with manager._test_speed_lock:
+            speed = manager._test_speed
+        frame_delay = 0.001 / max(0.25, speed)
+        origin_stats = manager.get_last_train_stats()
+        if app.socketio is not None:
+            app.socketio.emit(
+                "test_start",
+                {
+                    "episodes_total": int(origin_stats.get("episodes_total", 0) or 0),
+                    "timesteps_total": int(origin_stats.get("timesteps_total", 0) or 0),
+                },
+            )
+        if host:
+            result = subprocess.run(
+                ["ssh", "-o", "BatchMode=yes", "-o", "ConnectTimeout=5", host, f"cat {trace_path!r}"],
+                capture_output=True,
+                text=True,
+                timeout=15,
+            )
+            lines = result.stdout.splitlines() if result.returncode == 0 else []
+        else:
+            with open(_RECORD_TRACE_PATH, "r") as f:
+                lines = f.readlines()
+        for line in lines:
+            line = line.strip()
+            if not line:
+                continue
+            try:
+                state = json.loads(line)
+            except json.JSONDecodeError:
+                continue
+            if state.get("done"):
+                break
+            if app.socketio is not None:
+                app.socketio.emit("test_state", state)
+            time.sleep(frame_delay)
+        if app.socketio is not None:
+            app.socketio.emit("test_done", {"done": True, "aborted": False})
+    except Exception as e:
+        print(f"[TEST] observe-training-episode replay error: {e!r}")
+        traceback.print_exc()
+        if app.socketio is not None:
+            app.socketio.emit("test_done", {"done": True, "aborted": True})
+    finally:
+        try:
+            if host:
+                subprocess.run(
+                    ["ssh", "-o", "BatchMode=yes", "-o", "ConnectTimeout=3", host, f"rm -f {trace_path!r}"],
+                    capture_output=True,
+                    timeout=5,
+                )
+            elif os.path.exists(_RECORD_TRACE_PATH):
+                os.remove(_RECORD_TRACE_PATH)
+        except OSError:
+            pass
+
+
 def _run_test_simulation(
     inf_mode: str,
     inf_obj,
@@ -837,6 +1191,7 @@ def _run_test_simulation(
     origin_stats: Dict[str, int | float],
     initial_positions: Dict[str, list] | None = None,
     base_lifetime_sec: float = 600.0,
+    run_one_episode: bool = False,
 ):
     """Run test env with evolutionary policies or RLlib shared policy."""
     print(
@@ -932,6 +1287,23 @@ def _run_test_simulation(
                     actions[aid] = policy.act(a_obs, explore=False)
 
             obs, rewards, terminateds, _, _ = env.step(actions)
+            if run_one_episode and terminateds.get("__all__", False):
+                state = env.get_state_for_viz()
+                num_active = state["num_active_drones"]
+                if avg_conn_count > 0:
+                    state["average_connectivity_ratio"] = avg_conn_sum / avg_conn_count
+                state["origin_episodes_total"] = int(origin_stats.get("episodes_total", 0) or 0)
+                state["origin_timesteps_total"] = int(origin_stats.get("timesteps_total", 0) or 0)
+                if reward_steps > 0:
+                    state["sim_reward_mean"] = round(reward_sum / reward_steps, 4)
+                cum = state.get("cumulative_total") or {}
+                if cum:
+                    state["cumulative_total_mean"] = round(
+                        sum(cum.get(aid, 0.0) for aid in env.agents) / max(1, len(env.agents)), 1
+                    )
+                if app.socketio is not None:
+                    app.socketio.emit("test_state", state)
+                break
 
             state = env.get_state_for_viz()
             num_active = state["num_active_drones"]
@@ -1009,19 +1381,19 @@ def on_connect():
             and manager._train_proc is not None
             and manager._train_proc.poll() is None
         )
-        if os.path.exists(_PROGRESS_PATH):
-            with open(_PROGRESS_PATH, "r") as f:
-                p = json.load(f)
+        p = _load_progress(manager)
+        if p:
             status = p.get("status", "idle")
             # If progress says training but process is dead, treat as paused/canceled (stale) and fix file
             if status == "training" and not actually_running:
                 status = "canceled" if manager._train_canceled else "paused"
                 p["status"] = status
-                try:
-                    with open(_PROGRESS_PATH, "w") as f:
-                        json.dump(p, f)
-                except Exception:
-                    pass
+                if not manager._train_host:
+                    try:
+                        with open(_PROGRESS_PATH, "w") as f:
+                            json.dump(p, f)
+                    except Exception:
+                        pass
             if status == "training":
                 elapsed = (
                     int(time.time() - manager._train_started_at)
@@ -1036,7 +1408,7 @@ def on_connect():
                     "episodes_total": int(p.get("episodes_total", 0)),
                     "iteration": int(p.get("iteration", 0)),
                     "training_elapsed_seconds": elapsed,
-                    "device": p.get("device", "—"),
+                    "device": _device_display(p.get("device", "—"), manager),
                 }
                 if p.get("log_line"):
                     emit_data["log_line"] = p["log_line"]
@@ -1051,7 +1423,7 @@ def on_connect():
                         "episodes_total": 0,
                         "iteration": 0,
                         "training_elapsed_seconds": 0,
-                        "device": p.get("device", "—"),
+                        "device": _device_display(p.get("device", "—"), manager),
                         "log_line": "[WORKER] Training canceled",
                     }
                 else:
@@ -1063,7 +1435,7 @@ def on_connect():
                         "episodes_total": int(p.get("episodes_total", 0)),
                         "iteration": int(p.get("iteration", 0)),
                         "training_elapsed_seconds": 0,
-                        "device": p.get("device", "—"),
+                        "device": _device_display(p.get("device", "—"), manager),
                         "log_line": "[WORKER] Training paused",
                     }
                 app.socketio.emit("train_status", emit_data)
