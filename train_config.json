@@ -1,1 +1,1 @@
-{"train_mode": "rllib", "num_agents": 5, "max_steps": 150}
+{"train_mode": "rllib", "num_agents": 1, "max_steps": 200}

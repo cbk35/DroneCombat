@@ -118,7 +118,7 @@ class DroneSwarmEnv(MultiAgentEnv):
                     [float(pos[0]), float(pos[1])], dtype=np.float32
                 )
             else:
-                self.positions[aid] = rng.uniform(50, 450, 2).astype(np.float32)
+                self.positions[aid] = rng.uniform(5, 495, 2).astype(np.float32)
             self.velocities[aid] = np.zeros(2, dtype=np.float32)
             # Start with full lifetime
             self.lifetimes[aid] = self.base_lifetime_sec
