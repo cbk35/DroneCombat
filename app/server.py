@@ -264,18 +264,12 @@ class TrainingManager:
         return {f"drone_{i}": single_policy for i in range(num_agents)}
 
     def _borrow_test_inference(self, weights: Dict, num_agents: int, mode: str):
-        """Get inference object (policies dict or RLlib algo) for test run."""
+        """Get inference object (policies dict or standalone RLlib policy) for test run."""
         if mode == TRAIN_MODE_RLLIB:
-            with self._lock:
-                if self._cached_rllib_algo is not None:
-                    algo = self._cached_rllib_algo
-                    self._cached_rllib_algo = None
-                    rllib_w = weights.get("weights", weights) if isinstance(weights, dict) else weights
-                    algo.set_weights(rllib_w)
-                    return ("rllib", algo)
-            print("[TEST] Building RLlib algo for run (cache was in use)...")
-            algo = self._build_rllib_algo(weights)
-            return ("rllib", algo)
+            from models.rllib_inference import StandaloneRLlibPolicy
+            print("[TEST] Using standalone RLlib inference (bypasses RLlib compute_single_action)")
+            policy = StandaloneRLlibPolicy(weights, device="cuda" if torch.cuda.is_available() else "cpu")
+            return ("rllib_standalone", {f"drone_{i}": policy for i in range(num_agents)})
         else:
             with self._lock:
                 if self._cached_policies is not None:
@@ -293,8 +287,8 @@ class TrainingManager:
 
     def _return_test_inference(self, mode: str, obj) -> None:
         with self._lock:
-            if mode == TRAIN_MODE_RLLIB:
-                self._cached_rllib_algo = obj
+            if mode == TRAIN_MODE_RLLIB or mode == "rllib_standalone":
+                pass  # Standalone policy not cached
             else:
                 self._cached_policies = obj
 
@@ -1002,17 +996,29 @@ def run_test_route():
             400,
         )
 
-    if not manager._ensure_test_algo_ready():
+    # Always use fresh weights from disk so snapshot matches latest training
+    manager.invalidate_test_algo_cache()
+    weights = manager.snapshot_weights()
+    if not weights:
         return (
-            jsonify({"status": "error", "message": "Failed to load policy."}),
+            jsonify({"status": "error", "message": "No trained weights available. Run training first."}),
+            400,
+        )
+    mode = manager.get_train_mode()
+    origin_stats = manager.get_last_train_stats()
+    print(
+        f"[TEST] run: mode={mode} num_agents={num_agents} origin_ep={origin_stats.get('episodes_total',0)} "
+        f"origin_ts={origin_stats.get('timesteps_total',0)} weights_keys={list(weights.keys()) if isinstance(weights, dict) else 'raw'}"
+    )
+    try:
+        inf_mode, inf_obj = manager._borrow_test_inference(weights, num_agents, mode)
+    except Exception as e:
+        print(f"[TEST] Failed to build inference: {e!r}", flush=True)
+        traceback.print_exc()
+        return (
+            jsonify({"status": "error", "message": f"Failed to load policy: {e!s}"}),
             500,
         )
-    weights = manager._frozen_snapshot_weights or manager.snapshot_weights()
-    if not manager._frozen_snapshot_weights:
-        manager._frozen_snapshot_weights = weights
-    manager._frozen_train_mode = manager.get_train_mode()
-    origin_stats = manager.get_last_train_stats()
-    inf_mode, inf_obj = manager._borrow_test_inference(weights, num_agents, manager._frozen_train_mode)
 
     manager._test_paused = False
     manager._test_abort_requested = False
@@ -1307,16 +1313,17 @@ def _run_test_simulation(
 
             actions = {}
             for aid, a_obs in obs.items():
-                if inf_mode == TRAIN_MODE_RLLIB:
-                    action, _, _ = inf_obj.get_policy("shared_policy").compute_single_action(
-                        a_obs, explore=False
-                    )
-                    actions[aid] = np.array(action, dtype=np.float32)
+                if env.lifetimes.get(aid, 0.0) <= 0.0:
+                    actions[aid] = np.array([0.0, 0.0], dtype=np.float32)
+                    continue
+                if inf_mode == TRAIN_MODE_RLLIB or inf_mode == "rllib_standalone":
+                    policy = inf_obj.get(aid) or next(iter(inf_obj.values()))
+                    actions[aid] = policy.act(a_obs)
                 else:
                     policy = inf_obj.get(aid) or next(iter(inf_obj.values()))
                     actions[aid] = policy.act(a_obs, explore=False)
 
-            if step < 3 or step % 100 == 0:
+            if step < 5 or step % 100 == 0:
                 for aid, act in actions.items():
                     print(f"[DEBUG] step={step} {aid} action={act}")
 
