@@ -347,8 +347,15 @@
           else if (e < 0.1) ctx.fillStyle = "#ea580c"; // orange when <10%
           else ctx.fillStyle = "#2563eb";             // blue otherwise
           ctx.beginPath();
-          ctx.arc(x, y, 12, 0, Math.PI * 2);
+          ctx.arc(x, y, 13, 0, Math.PI * 2);
           ctx.fill();
+          // Draw drone ID in tiny font centered inside the dot
+          const label = id.replace(/^drone_/, "") || id;
+          ctx.font = "12px system-ui, sans-serif";
+          ctx.textAlign = "center";
+          ctx.textBaseline = "middle";
+          ctx.fillStyle = "#fff";
+          ctx.fillText(label, x, y);
         });
       }
 
@@ -410,7 +417,7 @@
         const prevStateRef = useRef(null);
         const lastStateRef = useRef(null);
         const socketRef = useRef(null);
-        const simSpeedRef = useRef(1);
+        const simSpeedRef = useRef(16);
         const [trainStatus, setTrainStatus] = useState("Idle");
         const [simStatus, setSimStatus] = useState("Set params and click Create Simulation");
         const [trainInfo, setTrainInfo] = useState(null);
@@ -432,10 +439,10 @@
         const [testOrigin, setTestOrigin] = useState(null);
         const [lastState, setLastState] = useState(null);
         const [testRunning, setTestRunning] = useState(false);
-        const [simSteps, setSimSteps] = useState(2000);
+        const [simSteps, setSimSteps] = useState(500);
         const [simDrones, setSimDrones] = useState(8);
         const [simBattery, setSimBattery] = useState(600);
-        const [simSpeed, setSimSpeed] = useState(1);
+        const [simSpeed, setSimSpeed] = useState(16);
         const [simObserveOneEpisode, setSimObserveOneEpisode] = useState(false);
         const [testPaused, setTestPaused] = useState(false);
         const [draggingId, setDraggingId] = useState(null);
@@ -447,6 +454,7 @@
         const [trainLog, setTrainLog] = useState([]);
         const lastLogLineRef = useRef("");
         const lastIterRef = useRef(-1);
+        const trainEpisodesRef = useRef(0);
 
         useEffect(() => {
           if (trainState.status !== "training") return;
@@ -477,6 +485,8 @@
 
           socket.on("train_status", (data) => {
             setTrainInfo(data);
+            const ep = data.episodes_total ?? 0;
+            trainEpisodesRef.current = typeof ep === "number" ? ep : 0;
             const nextStatus = data.status || "training";
             setTrainState({
               status: nextStatus,
@@ -957,7 +967,6 @@
                         : "Evolutionary · per-drone policies · replicate top reward"}
                     {" · "}
                     {trainState.device}
-                    {trainHost && !trainState.device.includes(" on ") ? ` (target: ${trainHost})` : ""}
                   </div>
                 </div>
                 <div className="pill">
@@ -1171,7 +1180,7 @@
                   <input
                     type="range"
                     min={0.25}
-                    max={8}
+                    max={32}
                     step={0.25}
                     value={simSpeed}
                     style={{ width: "72px" }}
@@ -1218,10 +1227,17 @@
                   <button
                     className="btn-outline"
                     onClick={async () => {
-                      const nextEp = (trainState.episodes_total ?? 0) + 1;
-                      setSimStatus(`Observing training episode #${nextEp}...`);
+                      setSimStatus("Observing training episode...");
                       setTestRunning(true);
                       try {
+                        let epTotal = trainEpisodesRef.current;
+                        try {
+                          const statusRes = await fetch("/train/status");
+                          if (statusRes.ok) {
+                            const s = await statusRes.json();
+                            epTotal = Math.max(epTotal, s.episodes_total ?? 0);
+                          }
+                        } catch (_) {}
                         const res = await fetch("/test/observe-training-episode", {
                           method: "POST",
                           headers: { "Content-Type": "application/json" },
@@ -1230,6 +1246,9 @@
                         if (!res.ok) {
                           setSimStatus(data.message || "Observe failed");
                           setTestRunning(false);
+                        } else {
+                          epTotal = Math.max(epTotal, data.episodes_total ?? 0, trainEpisodesRef.current);
+                          setSimStatus(`Observing training episode #${epTotal + 1}...`);
                         }
                       } catch (e) {
                         setSimStatus("Observe failed: " + (e.message || "network error"));

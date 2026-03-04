@@ -9,12 +9,12 @@ from ray.rllib.env.multi_agent_env import MultiAgentEnv
 FIELD_SIZE = 500.0
 COMM_RANGE = 100.0
 MAX_SPEED = 20.0
-TIMESTEP_SEC = 1.0
+TIMESTEP_SEC = 1.0  # 1 step/sec; 0.25 caused 4x more steps → slow (policy inference overhead)
 BASE_LIFETIME_SEC = 600.0  # if drone never moves (10 minutes)
 # Collision / reward-related thresholds (meters)
 COLLISION_KILL_RADIUS = 2.0  # if drones pass within 2m of each other, both die
 COLLISION_DIST = 30.0  # gradient penalty from 20m down to 2m
-BORDER_MARGIN = 50.0
+BORDER_MARGIN = 200.0  # penalty zone from edges; larger = push drones toward center
 # Flexible observation: max neighbor slots (overflow aggregated into last slot)
 MAX_NEIGHBORS_DEFAULT = 50
 
@@ -59,6 +59,7 @@ class DroneSwarmEnv(MultiAgentEnv):
         self.max_neighbors = int(config.get("max_neighbors", MAX_NEIGHBORS_DEFAULT))
         self.reward_scale = float(config.get("reward_scale", 1.0))
         self.reward_border_only = bool(config.get("reward_border_only", False))
+        self.use_relative_heading = bool(config.get("use_relative_heading", False))
 
         self.possible_agents = [f"drone_{i}" for i in range(self.n_agents)]
         self.agents = self.possible_agents.copy()
@@ -143,6 +144,8 @@ class DroneSwarmEnv(MultiAgentEnv):
         self._step_count += 1
 
         # Update velocities based on actions
+        # heading_norm: absolute when use_relative_heading=False; relative (turn rate) when True
+        MAX_TURN_PER_STEP = np.pi / 2  # 90° max turn per step (for relative mode)
         for aid, action in action_dict.items():
             speed_norm = float(action[0])
             heading_norm = float(action[1])
@@ -153,9 +156,20 @@ class DroneSwarmEnv(MultiAgentEnv):
             speed_norm = np.clip(speed_norm, 0.0, 1.0)
             heading_norm = np.clip(heading_norm, -1.0, 1.0)
             speed = speed_norm * self.max_speed
-            heading = heading_norm * np.pi
-            vx = speed * np.cos(heading)
-            vy = speed * np.sin(heading)
+            if self.use_relative_heading:
+                # Relative: policy outputs "turn left/right" - adds to current heading
+                v = self.velocities.get(aid, np.zeros(2, dtype=np.float32))
+                vnorm = float(np.linalg.norm(v))
+                if vnorm > 0.01:
+                    current_heading = np.arctan2(v[1], v[0])
+                else:
+                    current_heading = 0.0
+                new_heading = current_heading + heading_norm * MAX_TURN_PER_STEP
+            else:
+                # Absolute: policy outputs world direction (original behavior)
+                new_heading = heading_norm * np.pi
+            vx = speed * np.cos(new_heading)
+            vy = speed * np.sin(new_heading)
             self.velocities[aid] = np.array([vx, vy], dtype=np.float32)
 
         # Move drones and update lifetimes:
@@ -354,10 +368,14 @@ class DroneSwarmEnv(MultiAgentEnv):
                 neighbors_arr[i] = [rx, ry, conn]
                 mask_arr[i] = 1.0
 
+            # Replace NaN/Inf before clip (np.clip preserves NaN)
+            own = np.nan_to_num(own, nan=0.0, posinf=1.0, neginf=-1.0)
+            neighbors_arr = np.nan_to_num(neighbors_arr, nan=0.0, posinf=1.0, neginf=-1.0)
+            mask_arr = np.nan_to_num(mask_arr, nan=0.0, posinf=1.0, neginf=0.0)
             out[aid] = {
-                "own": np.clip(own, -1.0, 1.0),
-                "neighbors": np.clip(neighbors_arr, -1.0, 1.0),
-                "mask": mask_arr,
+                "own": np.clip(own, -1.0, 1.0).astype(np.float32),
+                "neighbors": np.clip(neighbors_arr, -1.0, 1.0).astype(np.float32),
+                "mask": np.clip(mask_arr, 0.0, 1.0).astype(np.float32),
             }
         return out
 
@@ -436,8 +454,9 @@ class DroneSwarmEnv(MultiAgentEnv):
             if min_dist_to_border < BORDER_MARGIN:
                 border_penalty -= 18.0 * (BORDER_MARGIN - min_dist_to_border) / BORDER_MARGIN
             else:
-                # Reward per step when safely away from borders (stronger signal for learning)
-                border_penalty += 0.08
+                # Reward per step when safely away from borders
+                # Was 0.08 - too weak vs -18 at edge (225:1 ratio). Policy got little positive signal.
+                border_penalty += 0.5
 
             total = connectivity_reward + collision_penalty + border_penalty
             rewards[aid] = total

@@ -32,6 +32,8 @@ warnings.filterwarnings("ignore", category=FutureWarning)
 logging.getLogger("ray").setLevel(logging.ERROR)
 logging.getLogger("ray.tune").setLevel(logging.ERROR)
 logging.getLogger("ray.rllib").setLevel(logging.ERROR)
+# Suppress Werkzeug HTTP request logs (e.g. "127.0.0.1 - - [date] POST /test/create HTTP/1.1" 200)
+logging.getLogger("werkzeug").setLevel(logging.ERROR)
 # Initialize Ray in main thread BEFORE Flask starts. Ray can deadlock or stall
 # when initialized from a background thread while Flask is running.
 import ray

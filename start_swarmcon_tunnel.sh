@@ -16,7 +16,7 @@ _start_with_tmux() {
   $TMUX_CMD kill-session -t "$SESSION" 2>/dev/null || true
   $TMUX_CMD new-session -d -s "$SESSION" -n "app"
   # SWARMCON_TRAIN_HOST=localhost: run training via SSH so worker uses server GPU (fresh login env)
-  $TMUX_CMD send-keys -t "$SESSION:app" "cd /home/coder && SWARMCON_TRAIN_HOST=localhost python3 run.py" C-m
+  $TMUX_CMD send-keys -t "$SESSION:app" "cd /home/coder/SwarmCon && SWARMCON_TRAIN_HOST=localhost python3 run.py" C-m
   for i in {1..60}; do
     if curl -s -o /dev/null -w "%{http_code}" http://127.0.0.1:4000/ 2>/dev/null | grep -qE "200|302|301"; then
       echo "SwarmCon is up!"
@@ -25,7 +25,7 @@ _start_with_tmux() {
     sleep 2
   done
   $TMUX_CMD new-window -t "$SESSION" -n "tunnel"
-  $TMUX_CMD send-keys -t "$SESSION:tunnel" "cd /home/coder && ./ngrok http 4000" C-m
+  $TMUX_CMD send-keys -t "$SESSION:tunnel" "ngrok http 4000" C-m
   sleep 5
   $TMUX_CMD capture-pane -t "$SESSION:tunnel" -p -S -30 2>/dev/null | grep -oE 'https://[a-zA-Z0-9-]+\.ngrok-free\.(dev|app)' | head -1 || true
   curl -s http://127.0.0.1:4040/api/tunnels 2>/dev/null | grep -oE 'https://[a-zA-Z0-9-]+\.ngrok-free\.(dev|app)' | head -1 || true
@@ -40,7 +40,7 @@ _start_without_tmux() {
   sleep 2
 
   echo "Starting SwarmCon app (port 4000)..."
-  SWARMCON_TRAIN_HOST=localhost python3 run.py > /tmp/swarmcon_app.log 2>&1 &
+  (cd /home/coder/SwarmCon && SWARMCON_TRAIN_HOST=localhost python3 run.py) > /tmp/swarmcon_app.log 2>&1 &
   echo $! > "$APP_PIDFILE"
 
   echo "Waiting for SwarmCon to start (Ray init can take 30-60s)..."
@@ -55,7 +55,7 @@ _start_without_tmux() {
   echo "Starting ngrok tunnel (auto-restart on crash)..."
   (
     while true; do
-      ./ngrok http 4000 --log=stdout 2>&1 >> /tmp/swarmcon_ngrok.log
+      ngrok http 4000 --log=stdout 2>&1 >> /tmp/swarmcon_ngrok.log
       echo "[$(date)] ngrok exited, restarting in 5s..." >> /tmp/swarmcon_ngrok.log
       sleep 5
     done

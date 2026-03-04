@@ -21,6 +21,7 @@ from env.swarm_env import (
     COLLISION_DIST,
     COLLISION_KILL_RADIUS,
     FIELD_SIZE,
+    TIMESTEP_SEC,
 )
 from models.drone_policy import DronePolicy
 
@@ -134,7 +135,7 @@ class TrainingManager:
         self._test_kill_lock = threading.Lock()
         self._test_pending_positions: dict | None = None
         self._test_positions_lock = threading.Lock()
-        self._test_speed: float = 1.0  # 0.25 to 8.0, real-time simulation speed
+        self._test_speed: float = 1.0  # 0.25 to 32, real-time simulation speed
         self._test_speed_lock = threading.Lock()
         self._warm_done_event = threading.Event()
         self._warm_done_event.set()
@@ -357,6 +358,16 @@ class TrainingManager:
             print("[TRAIN] start_training: already running")
             return
 
+        # Ensure any previous worker is dead before starting (prevents leak from old run)
+        if self._train_proc is not None and self._train_proc.poll() is None:
+            print("[TRAIN] Killing previous worker before fresh start", flush=True)
+            self._train_proc.kill()
+            try:
+                self._train_proc.wait(timeout=5)
+            except subprocess.TimeoutExpired:
+                pass
+            self._train_proc = None
+
         train_mode = (mode or self.get_train_mode())
         if train_mode not in (TRAIN_MODE_EVOLUTIONARY, TRAIN_MODE_EVOLUTIONARY_SHARED, TRAIN_MODE_RLLIB):
             train_mode = TRAIN_MODE_EVOLUTIONARY
@@ -517,7 +528,13 @@ class TrainingManager:
             with open(_STOP_PATH, "w") as f:
                 f.write("1")
         if self._train_proc and self._train_proc.poll() is None:
-            self._train_proc.wait(timeout=10)
+            try:
+                self._train_proc.wait(timeout=10)
+            except subprocess.TimeoutExpired:
+                self._train_proc.kill()
+                self._train_proc.wait(timeout=5)
+                print("[TRAIN] Worker did not exit in time, killed", flush=True)
+        self._train_proc = None
         if canceled:
             if self._train_host:
                 try:
@@ -778,6 +795,16 @@ def reward_structure_route():
     })
 
 
+@flask_app.route("/train/status", methods=["GET"])
+def train_status_route():
+    """GET current training stats (episodes_total, timesteps_total) from progress file."""
+    stats = manager.get_last_train_stats()
+    return jsonify({
+        "episodes_total": int(stats.get("episodes_total", 0) or 0),
+        "timesteps_total": int(stats.get("timesteps_total", 0) or 0),
+    })
+
+
 @flask_app.route("/train/config", methods=["GET", "POST"])
 def train_config_route():
     """GET: current config. POST: set train_mode, num_agents, max_steps before starting training."""
@@ -953,13 +980,13 @@ def run_test_route():
     Accepts optional initial_positions from client (e.g. after user edits).
     """
     data = request.json or {}
-    num_steps = int(data.get("steps", 2000))
+    num_steps = int(data.get("steps", 500))
     num_agents = int(data.get("num_agents", manager.num_agents))
     base_lifetime_sec = float(data.get("base_lifetime_sec", 600.0))
     initial_positions = data.get("positions")  # optional: { "drone_0": [x,y], ... }
     run_one_episode = bool(data.get("run_one_episode", False))
     with manager._test_speed_lock:
-        manager._test_speed = max(0.25, min(8.0, float(data.get("speed", 1.0))))
+        manager._test_speed = max(0.25, min(32.0, float(data.get("speed", 1.0))))
     print(f"[TEST] /test/run called with num_steps={num_steps}, num_agents={num_agents}, base_lifetime_sec={base_lifetime_sec}, has_positions={bool(initial_positions)}")
 
     # Require that training has produced weights at least once.
@@ -1070,7 +1097,9 @@ def observe_training_episode_route():
     else:
         thread = threading.Thread(target=_replay_recorded_episode, daemon=True)
         thread.start()
-    return jsonify({"status": "recording_requested"})
+    stats = manager.get_last_train_stats()
+    episodes_total = int(stats.get("episodes_total", 0) or 0)
+    return jsonify({"status": "recording_requested", "episodes_total": episodes_total})
 
 
 def _remote_file_exists(host: str, remote_path: str) -> bool:
@@ -1128,7 +1157,8 @@ def _replay_recorded_episode():
     try:
         with manager._test_speed_lock:
             speed = manager._test_speed
-        frame_delay = 0.001 / max(0.25, speed)
+        # Real-time: 1 sim step = TIMESTEP_SEC (1s); wait TIMESTEP_SEC/speed per frame
+        frame_delay = TIMESTEP_SEC / max(0.25, speed)
         origin_stats = manager.get_last_train_stats()
         if app.socketio is not None:
             app.socketio.emit(
@@ -1286,6 +1316,10 @@ def _run_test_simulation(
                     policy = inf_obj.get(aid) or next(iter(inf_obj.values()))
                     actions[aid] = policy.act(a_obs, explore=False)
 
+            if step < 3 or step % 100 == 0:
+                for aid, act in actions.items():
+                    print(f"[DEBUG] step={step} {aid} action={act}")
+
             obs, rewards, terminateds, _, _ = env.step(actions)
             if run_one_episode and terminateds.get("__all__", False):
                 state = env.get_state_for_viz()
@@ -1349,12 +1383,13 @@ def _run_test_simulation(
                 break
 
             # Sleep in small chunks so we re-read speed frequently (responsive to slider)
-            total_sleep = 0.001 / max(0.25, manager._test_speed)
+            # Real-time: 1 sim step = TIMESTEP_SEC (1s); wait TIMESTEP_SEC/speed per frame
+            total_sleep = TIMESTEP_SEC / max(0.25, manager._test_speed)
             elapsed = 0.0
             while elapsed < total_sleep:
                 with manager._test_speed_lock:
                     speed = manager._test_speed
-                total_sleep = 0.001 / max(0.25, speed)
+                total_sleep = TIMESTEP_SEC / max(0.25, speed)
                 chunk = min(0.002, total_sleep - elapsed)
                 if chunk > 0:
                     time.sleep(chunk)
@@ -1480,7 +1515,7 @@ def on_test_set_speed(data):
     speed = data.get("speed") if isinstance(data, dict) else None
     if speed is not None:
         with manager._test_speed_lock:
-            manager._test_speed = max(0.25, min(8.0, float(speed)))
+            manager._test_speed = max(0.25, min(32.0, float(speed)))
 
 
 def main():

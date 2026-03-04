@@ -1,5 +1,6 @@
 """Custom RLlib Torch model for flexible swarm observation (Dict: own, neighbors, mask)."""
 
+import math
 import torch
 import torch.nn as nn
 from ray.rllib.models.torch.torch_modelv2 import TorchModelV2
@@ -12,8 +13,8 @@ NEIGHBOR_ENC_DIM = 32
 class SwarmFlexModel(TorchModelV2, nn.Module):
     """
     Processes flexible Dict observation: own (6), neighbors (M, 3), mask (M).
-    Permutation-invariant: per-neighbor encoder, sum over neighbors (masked), then MLP.
-    Independent of node IDs and neighbor ordering.
+    Permutation-invariant: per-neighbor encoder, attention-weighted aggregation, then MLP.
+    Query from own state lets the model weight neighbors by relevance.
     """
 
     def __init__(self, obs_space, action_space, num_outputs, model_config, name):
@@ -24,6 +25,7 @@ class SwarmFlexModel(TorchModelV2, nn.Module):
         fc_input_dim = own_dim + NEIGHBOR_ENC_DIM  # 38
 
         self._neighbor_encoder = nn.Linear(NEIGHBOR_DIM, NEIGHBOR_ENC_DIM)
+        self._query_proj = nn.Linear(own_dim, NEIGHBOR_ENC_DIM)  # own state -> attention query
         self._fc = nn.Sequential(
             nn.Linear(fc_input_dim, 64),
             nn.ReLU(),
@@ -74,14 +76,28 @@ class SwarmFlexModel(TorchModelV2, nn.Module):
             want_neighbors = want_neighbors.unsqueeze(0)
             want_mask = want_mask.unsqueeze(0)
 
-        # Per-neighbor encoding, then sum over neighbors (permutation-invariant)
-        enc = torch.relu(self._neighbor_encoder(want_neighbors))
+        # Sanitize NaN/Inf in observations (prevents ValueError in Normal distribution)
+        want_own = torch.nan_to_num(want_own, nan=0.0, posinf=1.0, neginf=-1.0)
+        want_neighbors = torch.nan_to_num(want_neighbors, nan=0.0, posinf=1.0, neginf=-1.0)
+        want_mask = torch.nan_to_num(want_mask, nan=0.0, posinf=1.0, neginf=0.0)
+
+        # Per-neighbor encoding, then attention-weighted aggregation (permutation-invariant)
+        enc = torch.relu(self._neighbor_encoder(want_neighbors))  # (B, N, D)
         enc = enc * want_mask.unsqueeze(-1)
-        neighbor_vec = enc.sum(dim=1)
+        query = self._query_proj(want_own)  # (B, D)
+        scores = torch.bmm(query.unsqueeze(1), enc.transpose(1, 2)).squeeze(1) / math.sqrt(NEIGHBOR_ENC_DIM)
+        scores = scores.masked_fill(want_mask == 0, float("-inf"))
+        attn = torch.softmax(scores, dim=1)
+        attn = torch.nan_to_num(attn, nan=0.0, posinf=0.0, neginf=0.0)
+        neighbor_vec = torch.bmm(attn.unsqueeze(1), enc).squeeze(1)
 
         x = torch.cat([want_own, neighbor_vec], dim=-1)
+        x = torch.nan_to_num(x, nan=0.0, posinf=1.0, neginf=-1.0)
         logits = self._fc(x)
+        # Clamp logits to prevent extreme values that cause training instability
+        logits = torch.clamp(logits, -10.0, 10.0)
         self._value_out = self._value_branch(x).squeeze(-1)
+        self._value_out = torch.nan_to_num(self._value_out, nan=0.0, posinf=0.0, neginf=0.0)
         return logits, state
 
     def value_function(self):

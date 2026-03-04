@@ -1,21 +1,22 @@
 """Standalone policy network for evolutionary training (no RLlib dependency)."""
 
+import math
 import torch
 import torch.nn as nn
 import numpy as np
 
 
-# Permutation-invariant: no node IDs, order-independent via sum pooling
+# Permutation-invariant: no node IDs, order-independent via attention
 NEIGHBOR_DIM = 3  # [rel_x, rel_y, connected] - we only know connected vs disconnected
-NEIGHBOR_ENC_DIM = 32  # encoded representation per neighbor, aggregated by sum
+NEIGHBOR_ENC_DIM = 32  # encoded representation per neighbor, aggregated by attention
 
 
 class DronePolicy(nn.Module):
     """
     Deterministic policy for a single drone.
-    Permutation-invariant: encodes each neighbor, sums over neighbors (masked),
+    Permutation-invariant: encodes each neighbor, attention-weighted aggregation,
     then MLP on [own, aggregated_neighbors] for action [speed_norm, heading_norm].
-    Independent of node IDs and neighbor ordering.
+    Query from own state lets the model weight neighbors by relevance.
     """
 
     def __init__(self, seed: int | None = None):
@@ -27,6 +28,7 @@ class DronePolicy(nn.Module):
         fc_input_dim = own_dim + NEIGHBOR_ENC_DIM  # 6 + 32 = 38
 
         self._neighbor_encoder = nn.Linear(NEIGHBOR_DIM, NEIGHBOR_ENC_DIM)
+        self._query_proj = nn.Linear(own_dim, NEIGHBOR_ENC_DIM)  # own state -> attention query
         self._fc = nn.Sequential(
             nn.Linear(fc_input_dim, 64),
             nn.ReLU(),
@@ -59,10 +61,15 @@ class DronePolicy(nn.Module):
             want_neighbors = want_neighbors.unsqueeze(0)
             want_mask = want_mask.unsqueeze(0)
 
-        # Per-neighbor encoding, then sum over neighbors (permutation-invariant)
+        # Per-neighbor encoding, then attention-weighted aggregation (permutation-invariant)
         enc = torch.relu(self._neighbor_encoder(want_neighbors))  # (B, N, 32)
         enc = enc * want_mask.unsqueeze(-1)  # zero out padding
-        neighbor_vec = enc.sum(dim=1)  # (B, 32) - order-independent
+        query = self._query_proj(want_own)  # (B, 32)
+        scores = torch.bmm(query.unsqueeze(1), enc.transpose(1, 2)).squeeze(1) / math.sqrt(NEIGHBOR_ENC_DIM)
+        scores = scores.masked_fill(want_mask == 0, float("-inf"))
+        attn = torch.softmax(scores, dim=1)
+        attn = torch.nan_to_num(attn, nan=0.0, posinf=0.0, neginf=0.0)
+        neighbor_vec = torch.bmm(attn.unsqueeze(1), enc).squeeze(1)  # (B, 32)
 
         x = torch.cat([want_own, neighbor_vec], dim=-1)
         raw = self._fc(x)
