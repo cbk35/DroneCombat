@@ -5,6 +5,7 @@
 
 set -e
 cd /home/coder
+export PATH="/home/coder:$PATH"
 
 # PID files for cleanup
 APP_PIDFILE="/tmp/swarmcon_app.pid"
@@ -16,7 +17,7 @@ _start_with_tmux() {
   $TMUX_CMD kill-session -t "$SESSION" 2>/dev/null || true
   $TMUX_CMD new-session -d -s "$SESSION" -n "app"
   # SWARMCON_TRAIN_HOST=localhost: run training via SSH so worker uses server GPU (fresh login env)
-  $TMUX_CMD send-keys -t "$SESSION:app" "cd /home/coder/SwarmCon && SWARMCON_TRAIN_HOST=localhost python3 run.py" C-m
+  $TMUX_CMD send-keys -t "$SESSION:app" "cd /home/coder && SWARMCON_TRAIN_HOST=localhost python3 run.py" C-m
   for i in {1..60}; do
     if curl -s -o /dev/null -w "%{http_code}" http://127.0.0.1:4000/ 2>/dev/null | grep -qE "200|302|301"; then
       echo "SwarmCon is up!"
@@ -40,7 +41,7 @@ _start_without_tmux() {
   sleep 2
 
   echo "Starting SwarmCon app (port 4000)..."
-  (cd /home/coder/SwarmCon && SWARMCON_TRAIN_HOST=localhost python3 run.py) > /tmp/swarmcon_app.log 2>&1 &
+  (cd /home/coder && SWARMCON_TRAIN_HOST=localhost python3 run.py) > /tmp/swarmcon_app.log 2>&1 &
   echo $! > "$APP_PIDFILE"
 
   echo "Waiting for SwarmCon to start (Ray init can take 30-60s)..."

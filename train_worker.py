@@ -547,7 +547,7 @@ def main():
             progress = json.load(f)
     except Exception:
         progress = {}
-    progress["status"] = "canceled" if was_canceled else "paused"
+    progress["status"] = "idle" if was_canceled else "paused"
     with open(progress_path, "w") as f:
         json.dump(progress, f)
     if was_canceled:

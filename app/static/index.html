@@ -418,6 +418,8 @@
         const lastStateRef = useRef(null);
         const socketRef = useRef(null);
         const simSpeedRef = useRef(16);
+        const simDronesRef = useRef(8);
+        const simBatteryRef = useRef(600);
         const [trainStatus, setTrainStatus] = useState("Idle");
         const [simStatus, setSimStatus] = useState("Set params and click Create Simulation");
         const [trainInfo, setTrainInfo] = useState(null);
@@ -503,9 +505,7 @@
               setTrainStatus("Training…");
             } else if (nextStatus === "paused") {
               setTrainStatus("Training paused");
-            } else if (nextStatus === "canceled") {
-              setTrainStatus("Training canceled");
-            } else if (nextStatus === "idle") {
+            } else if (nextStatus === "canceled" || nextStatus === "idle") {
               setTrainStatus("Idle");
             } else {
               setTrainStatus(nextStatus);
@@ -522,7 +522,9 @@
               return;
             }
             lastLogLineRef.current = line;
-            setTrainLog((prev) => [...prev.slice(-99), line]);
+            const ts = new Date().toLocaleTimeString("en-GB", { hour12: false, hour: "2-digit", minute: "2-digit", second: "2-digit" });
+            const displayLine = line.replace(/^\[WORKER\]\s*/, `[${ts}] `);
+            setTrainLog((prev) => [...prev.slice(-99), displayLine]);
           });
 
           socket.on("test_state", (state) => {
@@ -576,13 +578,42 @@
             });
           });
 
-          socket.on("test_done", (data) => {
+          socket.on("test_done", async (data) => {
             const aborted = data?.aborted;
             trailRef.current = {};
             prevStateRef.current = null;
             setTestRunning(false);
             setTestPaused(false);
             setSimStatus(aborted ? "Simulation stopped — ready for new run" : "Test finished");
+            // Refresh lastState with fresh positions so next Start doesn't reuse end-of-run positions (fixes drones starting at edge)
+            try {
+              const res = await fetch("/test/create", {
+                method: "POST",
+                headers: { "Content-Type": "application/json" },
+                body: JSON.stringify({ num_agents: simDronesRef.current, base_lifetime_sec: simBatteryRef.current }),
+              });
+              if (res.ok) {
+                const data = await res.json();
+                const state = data.state;
+                setLastState(state);
+                setSimDrones(state.num_drones);
+                setTestStats({
+                  num_drones: state.num_drones,
+                  num_active_drones: state.num_active_drones,
+                  num_components: state.num_components,
+                  largest_component_size: state.largest_component_size,
+                  current_connectivity_ratio: state.current_connectivity_ratio,
+                  average_connectivity_ratio: state.average_connectivity_ratio,
+                  step: state.step,
+                });
+                if (state.origin_episodes_total != null || state.origin_timesteps_total != null) {
+                  setTestOrigin({
+                    episodes_total: state.origin_episodes_total ?? 0,
+                    timesteps_total: state.origin_timesteps_total ?? 0,
+                  });
+                }
+              }
+            } catch (_) {}
           });
 
           return () => {
@@ -593,6 +624,8 @@
         useEffect(() => {
           lastStateRef.current = lastState;
         }, [lastState]);
+        simDronesRef.current = simDrones;
+        simBatteryRef.current = simBattery;
 
         // Emit speed periodically when sim is running so server always has latest (real-time)
         simSpeedRef.current = simSpeed;
@@ -958,7 +991,7 @@
             <div className="card">
               <div className="header">
                 <div>
-                  <div className="title">Training Status</div>
+                  <div className="title">Training</div>
                   <div className="subtitle">
                     {trainState.train_mode === "rllib"
                       ? "RLlib PPO · shared policy across drones"
@@ -971,7 +1004,7 @@
                 </div>
                 <div className="pill">
                   {connected
-                    ? (trainState.status === "training" ? "Training" : trainState.status === "canceled" ? "Canceled" : trainState.status === "paused" ? "Paused" : "Idle")
+                    ? (trainState.status === "training" ? "Training" : trainState.status === "paused" ? "Paused" : "Idle")
                     : "Disconnected"}
                 </div>
               </div>
@@ -1092,7 +1125,7 @@
                   fontFamily: "monospace",
                   fontSize: "0.75rem",
                   color: "#e2e8f0",
-                  height: "360px",
+                  height: "540px",
                   overflowY: "auto",
                 }}
               >

@@ -215,12 +215,11 @@ class DroneSwarmEnv(MultiAgentEnv):
                 ):
                     self.lifetimes[aid] = 0.0
                     self.lifetimes[oid] = 0.0
-                    if not self.reward_border_only:
-                        penalty = self.COLLISION_DEATH_PENALTY * self.reward_scale
-                        self._cumulative_total[aid] = self._cumulative_total.get(aid, 0.0) + penalty
-                        self._cumulative_total[oid] = self._cumulative_total.get(oid, 0.0) + penalty
-                        self._cumulative_collision[aid] = self._cumulative_collision.get(aid, 0.0) + penalty
-                        self._cumulative_collision[oid] = self._cumulative_collision.get(oid, 0.0) + penalty
+                    penalty = self.COLLISION_DEATH_PENALTY * self.reward_scale
+                    self._cumulative_total[aid] = self._cumulative_total.get(aid, 0.0) + penalty
+                    self._cumulative_total[oid] = self._cumulative_total.get(oid, 0.0) + penalty
+                    self._cumulative_collision[aid] = self._cumulative_collision.get(aid, 0.0) + penalty
+                    self._cumulative_collision[oid] = self._cumulative_collision.get(oid, 0.0) + penalty
                     collision_death_agents.add(aid)
                     collision_death_agents.add(oid)
                     any_dead = True
@@ -270,9 +269,8 @@ class DroneSwarmEnv(MultiAgentEnv):
             rewards = {aid: r * self.reward_scale for aid, r in rewards.items()}
 
         # Add collision death penalty to step rewards (RLlib uses these for learning)
-        if not self.reward_border_only:
-            for aid in collision_death_agents:
-                rewards[aid] = rewards.get(aid, 0.0) + self.COLLISION_DEATH_PENALTY * self.reward_scale
+        for aid in collision_death_agents:
+            rewards[aid] = rewards.get(aid, 0.0) + self.COLLISION_DEATH_PENALTY * self.reward_scale
 
         # If k-connectivity achieved: add large reward to all living, end episode
         if k_connectivity_achieved and not self.reward_border_only:
@@ -418,7 +416,7 @@ class DroneSwarmEnv(MultiAgentEnv):
                 d = _dist(pos, self.positions[oid])
                 if d <= self.comm_range:
                     num_conn += 1
-                if d < COLLISION_DIST and not self.reward_border_only:
+                if d < COLLISION_DIST:
                     frac = (COLLISION_DIST - d) / (COLLISION_DIST - COLLISION_KILL_RADIUS)
                     collision_penalty -= 3.0 * frac
 

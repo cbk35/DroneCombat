@@ -79,6 +79,37 @@ def _load_progress(manager: "TrainingManager") -> dict | None:
         return None
 
 
+def _write_progress(manager: "TrainingManager", data: dict) -> None:
+    """Write train_progress.json to local or remote host."""
+    if manager._train_host:
+        try:
+            import tempfile
+            with tempfile.NamedTemporaryFile(mode="w", suffix=".json", delete=False) as tf:
+                json.dump(data, tf)
+                tmp_path = tf.name
+            try:
+                rel = os.path.relpath(_PROGRESS_PATH, _PROJECT_ROOT)
+                remote_path = os.path.join(manager._train_remote_path, rel).replace("\\", "/")
+                subprocess.run(
+                    ["scp", "-o", "BatchMode=yes", "-o", "ConnectTimeout=3", tmp_path, f"{manager._train_host}:{remote_path}"],
+                    capture_output=True,
+                    timeout=5,
+                )
+            finally:
+                try:
+                    os.unlink(tmp_path)
+                except OSError:
+                    pass
+        except Exception as e:
+            print(f"[TRAIN] Could not write progress on remote: {e}", flush=True)
+    else:
+        try:
+            with open(_PROGRESS_PATH, "w") as f:
+                json.dump(data, f)
+        except OSError as e:
+            print(f"[TRAIN] Could not write progress: {e}", flush=True)
+
+
 def _device_display(device: str, manager: "TrainingManager") -> str:
     """Format device string for UI; append host when training runs remotely."""
     if not device or device == "—":
@@ -554,18 +585,28 @@ class TrainingManager:
         if app.socketio is not None:
             try:
                 p = _load_progress(self) or {}
-                # When canceled, reset stats so UI shows fresh state
+                # When canceled, reset stats and show Idle (weights removed → fresh start)
                 if canceled:
-                    emit_payload = {
-                        "status": "canceled",
+                    idle_progress = {
+                        "status": "idle",
                         "train_mode": p.get("train_mode", self.get_train_mode()),
+                        "episode_reward_mean": 0.0,
+                        "timesteps_total": 0,
+                        "episodes_total": 0,
+                        "iteration": 0,
+                        "log_line": "Idle",
+                    }
+                    _write_progress(self, idle_progress)
+                    emit_payload = {
+                        "status": "idle",
+                        "train_mode": idle_progress["train_mode"],
                         "episode_reward_mean": 0.0,
                         "timesteps_total": 0,
                         "episodes_total": 0,
                         "iteration": 0,
                         "training_elapsed_seconds": 0,
                         "device": _device_display(p.get("device", "—"), self),
-                        "log_line": "[WORKER] Training canceled",
+                        "log_line": "Idle",
                     }
                 else:
                     emit_payload = {
@@ -619,16 +660,26 @@ class TrainingManager:
 
         if app.socketio is not None:
             if self._train_canceled:
-                emit_payload = {
-                    "status": "canceled",
+                idle_progress = {
+                    "status": "idle",
                     "train_mode": self.get_train_mode(),
+                    "episode_reward_mean": 0.0,
+                    "timesteps_total": 0,
+                    "episodes_total": 0,
+                    "iteration": 0,
+                    "log_line": "Idle",
+                }
+                _write_progress(self, idle_progress)
+                emit_payload = {
+                    "status": "idle",
+                    "train_mode": idle_progress["train_mode"],
                     "episode_reward_mean": 0.0,
                     "timesteps_total": 0,
                     "episodes_total": 0,
                     "iteration": 0,
                     "training_elapsed_seconds": 0,
                     "device": "—",
-                    "log_line": "[WORKER] Training canceled",
+                    "log_line": "Idle",
                 }
             else:
                 mean_r = 0.0
@@ -1276,6 +1327,7 @@ def _run_test_simulation(
                         if aid in env.positions and len(pos) >= 2:
                             arr = np.array([float(pos[0]), float(pos[1])], dtype=np.float32)
                             env.positions[aid] = arr
+                            env.velocities[aid] = np.zeros(2, dtype=np.float32)
                             for oid in env.agents:
                                 if oid != aid:
                                     env.position_tables[oid][aid] = arr.copy()
@@ -1426,16 +1478,16 @@ def on_connect():
         p = _load_progress(manager)
         if p:
             status = p.get("status", "idle")
-            # If progress says training but process is dead, treat as paused/canceled (stale) and fix file
+            # If progress says training but process is dead, treat as paused/idle (stale) and fix file
             if status == "training" and not actually_running:
-                status = "canceled" if manager._train_canceled else "paused"
+                status = "idle" if manager._train_canceled else "paused"
                 p["status"] = status
-                if not manager._train_host:
-                    try:
-                        with open(_PROGRESS_PATH, "w") as f:
-                            json.dump(p, f)
-                    except Exception:
-                        pass
+                _write_progress(manager, p)
+            # Treat legacy "canceled" as "idle" and fix file
+            if status == "canceled":
+                status = "idle"
+                p["status"] = "idle"
+                _write_progress(manager, p)
             if status == "training":
                 elapsed = (
                     int(time.time() - manager._train_started_at)
@@ -1455,10 +1507,10 @@ def on_connect():
                 if p.get("log_line"):
                     emit_data["log_line"] = p["log_line"]
                 app.socketio.emit("train_status", emit_data)
-            elif status in ("paused", "canceled"):
-                if status == "canceled":
+            elif status in ("paused", "idle"):
+                if status == "idle":
                     emit_data = {
-                        "status": "canceled",
+                        "status": "idle",
                         "train_mode": p.get("train_mode", manager.get_train_mode()),
                         "episode_reward_mean": 0.0,
                         "timesteps_total": 0,
@@ -1466,7 +1518,7 @@ def on_connect():
                         "iteration": 0,
                         "training_elapsed_seconds": 0,
                         "device": _device_display(p.get("device", "—"), manager),
-                        "log_line": "[WORKER] Training canceled",
+                        "log_line": "Idle",
                     }
                 else:
                     emit_data = {

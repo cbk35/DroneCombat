@@ -1,7 +1,9 @@
 """
 Standalone RLlib policy inference - bypasses RLlib for simulation.
 Uses SwarmFlexModel directly with SquashedNormal action decoding.
-Fixes mismatch where RLlib compute_single_action produces different output than training.
+Matches training: samples from the policy distribution (same as RLlib explore=True).
+Using mean (deterministic) caused drift: when policy has high variance at center,
+mean can be biased toward heading_norm=0 -> right; sampling produces diverse actions.
 """
 
 import numpy as np
@@ -9,10 +11,14 @@ import torch
 
 from models.swarm_model import SwarmFlexModel
 
+# Match RLlib TorchSquashedGaussian log_std clipping
+_MIN_LOG_NN_OUTPUT = -5.0
+_MAX_LOG_NN_OUTPUT = 2.0
 
-def _squash_to_bounds(logits_mean: torch.Tensor, low: np.ndarray, high: np.ndarray) -> np.ndarray:
-    """Squash logits (mean) to action bounds via tanh. Matches RLlib SquashedNormal."""
-    t = torch.tanh(logits_mean)
+
+def _squash_raw_to_bounds(raw: torch.Tensor, low: np.ndarray, high: np.ndarray) -> np.ndarray:
+    """Squash raw (pre-tanh) values to action bounds. Matches RLlib TorchSquashedGaussian._squash."""
+    t = torch.tanh(raw)
     action = (high + low) / 2 + (high - low) / 2 * t.cpu().numpy()
     return np.clip(action, low, high).astype(np.float32)
 
@@ -63,9 +69,15 @@ class StandaloneRLlibPolicy:
         self.model.eval()
 
     def act(self, obs: dict) -> np.ndarray:
-        """Return action [speed_norm, heading_norm] for single-agent obs."""
+        """Return action [speed_norm, heading_norm] for single-agent obs.
+        Samples from the policy distribution to match training (RLlib explore=True).
+        Using mean caused drift when policy has high variance at center."""
         with torch.no_grad():
             input_dict = {"obs": obs}
             logits, _ = self.model.forward(input_dict, [], None)
-            mean = logits[0, :2]
-            return _squash_to_bounds(mean, self._action_space_low, self._action_space_high)
+            mean, log_std = logits[0, :2], logits[0, 2:4]
+            log_std = torch.clamp(log_std, _MIN_LOG_NN_OUTPUT, _MAX_LOG_NN_OUTPUT)
+            std = torch.exp(log_std)
+            dist = torch.distributions.Normal(mean, std)
+            raw_sample = dist.rsample()
+            return _squash_raw_to_bounds(raw_sample, self._action_space_low, self._action_space_high)
