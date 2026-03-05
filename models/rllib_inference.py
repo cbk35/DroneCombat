@@ -14,6 +14,8 @@ from models.swarm_model import SwarmFlexModel
 # Match RLlib TorchSquashedGaussian log_std clipping
 _MIN_LOG_NN_OUTPUT = -5.0
 _MAX_LOG_NN_OUTPUT = 2.0
+# Inference: cap log_std to reduce "vibrating" in safe zone while keeping exploration
+_INFERENCE_LOG_STD_MAX = 0.15
 
 
 def _squash_raw_to_bounds(raw: torch.Tensor, low: np.ndarray, high: np.ndarray) -> np.ndarray:
@@ -27,7 +29,7 @@ def _make_dict_space(num_slots: int):
     """Minimal dict space for model init."""
     import gymnasium as gym
     return gym.spaces.Dict({
-        "own": gym.spaces.Box(-1.0, 1.0, (6,), dtype=np.float32),
+        "own": gym.spaces.Box(-1.0, 1.0, (7,), dtype=np.float32),
         "neighbors": gym.spaces.Box(-1.0, 1.0, (num_slots, 3), dtype=np.float32),
         "mask": gym.spaces.Box(0.0, 1.0, (num_slots,), dtype=np.float32),
     })
@@ -70,13 +72,13 @@ class StandaloneRLlibPolicy:
 
     def act(self, obs: dict) -> np.ndarray:
         """Return action [speed_norm, heading_norm] for single-agent obs.
-        Samples from the policy distribution to match training (RLlib explore=True).
-        Using mean caused drift when policy has high variance at center."""
+        Samples from the policy distribution (exploration) but caps inference log_std
+        to reduce vibrating/jitter in safe zone while still allowing convergence."""
         with torch.no_grad():
             input_dict = {"obs": obs}
             logits, _ = self.model.forward(input_dict, [], None)
             mean, log_std = logits[0, :2], logits[0, 2:4]
-            log_std = torch.clamp(log_std, _MIN_LOG_NN_OUTPUT, _MAX_LOG_NN_OUTPUT)
+            log_std = torch.clamp(log_std, _MIN_LOG_NN_OUTPUT, _INFERENCE_LOG_STD_MAX)
             std = torch.exp(log_std)
             dist = torch.distributions.Normal(mean, std)
             raw_sample = dist.rsample()

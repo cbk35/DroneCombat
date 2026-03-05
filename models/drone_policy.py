@@ -24,8 +24,8 @@ class DronePolicy(nn.Module):
         if seed is not None:
             torch.manual_seed(seed)
 
-        own_dim = 6
-        fc_input_dim = own_dim + NEIGHBOR_ENC_DIM  # 6 + 32 = 38
+        own_dim = 7  # [x, y, vx, vy, norm_energy, norm_dist_to_border, norm_component_ratio]
+        fc_input_dim = own_dim + NEIGHBOR_ENC_DIM  # 7 + 32 = 39
 
         self._neighbor_encoder = nn.Linear(NEIGHBOR_DIM, NEIGHBOR_ENC_DIM)
         self._query_proj = nn.Linear(own_dim, NEIGHBOR_ENC_DIM)  # own state -> attention query

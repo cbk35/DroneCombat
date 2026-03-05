@@ -57,7 +57,7 @@ def _run_evolutionary(data_dir: str, num_agents: int, max_steps: int, progress_p
         except Exception as e:
             print(f"[WORKER] Could not load weights, starting fresh: {e!r}", flush=True)
 
-    env = RecordingDroneSwarmEnv({"num_agents": num_agents, "max_steps": max_steps, "max_neighbors": 50, "reward_border_only": True})
+    env = RecordingDroneSwarmEnv({"num_agents": num_agents, "max_steps": max_steps, "max_neighbors": 50})
     mutation_std = 0.08
     top_fraction = 0.5
 
@@ -217,7 +217,7 @@ def _run_evolutionary_shared(data_dir: str, num_agents: int, max_steps: int, pro
         except Exception as e:
             print(f"[WORKER] Could not load weights, starting fresh: {e!r}", flush=True)
 
-    env = RecordingDroneSwarmEnv({"num_agents": num_agents, "max_steps": max_steps, "max_neighbors": 50, "reward_border_only": True})
+    env = RecordingDroneSwarmEnv({"num_agents": num_agents, "max_steps": max_steps, "max_neighbors": 50})
     mutation_std = 0.12
     top_fraction = 0.5
     noise_std = 0.12
@@ -360,7 +360,6 @@ def _run_rllib(data_dir: str, num_agents: int, max_steps: int, progress_path: st
         "max_steps": max_steps,
         "max_neighbors": 50,
         "reward_scale": 0.01,  # Scale rewards so returns ~[-50,1]; vf_clip_param must match
-        "reward_border_only": True,  # TEMP: only border penalty (isolate for testing)
     }
     config = (
         PPOConfig()
@@ -401,9 +400,7 @@ def _run_rllib(data_dir: str, num_agents: int, max_steps: int, progress_path: st
 
     algo = config.build()
 
-    # When reward_border_only: never load old weights (they encode connectivity-seeking).
-    # Start fresh so policy learns only from border penalties.
-    if not env_config.get("reward_border_only", False) and os.path.exists(weights_path):
+    if os.path.exists(weights_path):
         try:
             with open(weights_path, "rb") as f:
                 w = pickle.load(f)
@@ -412,8 +409,6 @@ def _run_rllib(data_dir: str, num_agents: int, max_steps: int, progress_path: st
                 print("[WORKER] Loaded RLlib weights for continue training", flush=True)
         except Exception as e:
             print(f"[WORKER] Could not load weights: {e!r}", flush=True)
-    elif env_config.get("reward_border_only", False):
-        print("[WORKER] reward_border_only: starting fresh (not loading old weights)", flush=True)
 
     with open(progress_path, "w") as f:
         json.dump({
@@ -483,7 +478,20 @@ def _run_rllib(data_dir: str, num_agents: int, max_steps: int, progress_path: st
         # RLlib multi-agent episode_return is sum of all agents; convert to mean per agent for comparability
         mean_reward = raw_return if from_agent_returns else (raw_return / num_agents if num_agents > 0 else raw_return)
 
-        log_line = f"[WORKER] iter={iteration} ep={episodes} ts={timesteps} envs={num_env_runners} ep_return_mean={mean_reward:.2f}"
+        # Extract learner stats (total_loss, policy_loss, vf_loss) if available
+        loss_str = ""
+        try:
+            info = result.get("info") or {}
+            learner = info.get("learner") or {}
+            policy_stats = learner.get("shared_policy") or learner.get("default_policy") or {}
+            stats = policy_stats.get("learner_stats") or policy_stats
+            total_loss = stats.get("total_loss")
+            if total_loss is not None:
+                loss_str = f" loss={float(total_loss):.3f}"
+        except (TypeError, KeyError):
+            pass
+
+        log_line = f"[WORKER] iter={iteration} ep={episodes} ts={timesteps} envs={num_env_runners} ep_return_mean={mean_reward:.2f}{loss_str}"
         progress = {
             "status": "training",
             "train_mode": TRAIN_MODE_RLLIB,
@@ -511,7 +519,7 @@ def _run_rllib(data_dir: str, num_agents: int, max_steps: int, progress_path: st
             raise
 
         if iteration % 5 == 0:
-            print(f"[WORKER] iter={iteration} ep={episodes} ts={timesteps} envs={num_env_runners} ep_return_mean={mean_reward:.2f}", flush=True)
+            print(f"[WORKER] iter={iteration} ep={episodes} ts={timesteps} envs={num_env_runners} ep_return_mean={mean_reward:.2f}{loss_str}", flush=True)
 
     return progress_path, device_name
 

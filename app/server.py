@@ -263,7 +263,7 @@ class TrainingManager:
         config = PPOConfig()
         config.environment(
             env=DroneSwarmEnv,
-            env_config={"num_agents": self.num_agents, "max_steps": 2000, "max_neighbors": 50, "reward_border_only": True},
+            env_config={"num_agents": self.num_agents, "max_steps": 2000, "max_neighbors": 50},
             disable_env_checking=True,
         )
         config.rollouts(num_rollout_workers=0)
@@ -531,6 +531,13 @@ class TrainingManager:
                         capture_output=True,
                         timeout=5,
                     )
+                    # Remove weights on remote immediately
+                    remote_weights = _weights_path_on_host(self)
+                    subprocess.run(
+                        ["ssh", "-o", "BatchMode=yes", "-o", "ConnectTimeout=3", self._train_host, f"rm -f {remote_weights!r}"],
+                        capture_output=True,
+                        timeout=5,
+                    )
                 except Exception:
                     pass
             else:
@@ -539,6 +546,13 @@ class TrainingManager:
                         pass
                 except OSError:
                     pass
+                # Remove weights immediately when canceling
+                if os.path.exists(_WEIGHTS_PATH):
+                    try:
+                        os.remove(_WEIGHTS_PATH)
+                        print("[TRAIN] Removed train_weights.pkl (canceled)", flush=True)
+                    except OSError as e:
+                        print(f"[TRAIN] Could not remove weights: {e}", flush=True)
         if self._train_host:
             try:
                 remote_stop = os.path.join(self._train_remote_path, "train_stop.flag").replace("\\", "/")
@@ -561,23 +575,7 @@ class TrainingManager:
                 print("[TRAIN] Worker did not exit in time, killed", flush=True)
         self._train_proc = None
         if canceled:
-            if self._train_host:
-                try:
-                    remote_weights = _weights_path_on_host(self)
-                    subprocess.run(
-                        ["ssh", "-o", "BatchMode=yes", "-o", "ConnectTimeout=3", self._train_host, f"rm -f {remote_weights!r}"],
-                        capture_output=True,
-                        timeout=5,
-                    )
-                    print("[TRAIN] Removed train_weights.pkl on remote (canceled → fresh start next time)", flush=True)
-                except Exception as e:
-                    print(f"[TRAIN] Could not remove weights on remote: {e}", flush=True)
-            elif os.path.exists(_WEIGHTS_PATH):
-                try:
-                    os.remove(_WEIGHTS_PATH)
-                    print("[TRAIN] Removed train_weights.pkl (canceled → fresh start next time)", flush=True)
-                except Exception as e:
-                    print(f"[TRAIN] Could not remove weights: {e}", flush=True)
+            # Weights already removed above when canceled; ensure cache is cleared
             self._frozen_snapshot_weights = None
             self.invalidate_test_algo_cache()
 
@@ -1007,7 +1005,6 @@ def test_create_route():
         "max_steps": 2000,
         "base_lifetime_sec": base_lifetime_sec,
         "max_neighbors": 50,
-        "reward_border_only": True,
     })
     obs, _ = env.reset()
     state = env.get_state_for_viz()
@@ -1029,7 +1026,6 @@ def run_test_route():
     num_agents = int(data.get("num_agents", manager.num_agents))
     base_lifetime_sec = float(data.get("base_lifetime_sec", 600.0))
     initial_positions = data.get("positions")  # optional: { "drone_0": [x,y], ... }
-    run_one_episode = bool(data.get("run_one_episode", False))
     with manager._test_speed_lock:
         manager._test_speed = max(0.25, min(32.0, float(data.get("speed", 1.0))))
     print(f"[TEST] /test/run called with num_steps={num_steps}, num_agents={num_agents}, base_lifetime_sec={base_lifetime_sec}, has_positions={bool(initial_positions)}")
@@ -1086,12 +1082,11 @@ def run_test_route():
             origin_stats,
             initial_positions,
             base_lifetime_sec,
-            run_one_episode,
         )
     else:
         thread = threading.Thread(
             target=_run_test_simulation,
-            args=(inf_mode, inf_obj, num_steps, num_agents, origin_stats, initial_positions, base_lifetime_sec, run_one_episode),
+            args=(inf_mode, inf_obj, num_steps, num_agents, origin_stats, initial_positions, base_lifetime_sec),
             daemon=True,
         )
         thread.start()
@@ -1149,6 +1144,7 @@ def observe_training_episode_route():
             jsonify({"status": "error", "message": f"Failed to create record flag: {e}"}),
             500,
         )
+    manager._test_abort_requested = False
     if app.socketio is not None:
         app.socketio.start_background_task(_replay_recorded_episode)
     else:
@@ -1190,6 +1186,10 @@ def _replay_recorded_episode():
 
     # Wait for trace file to appear (recording started)
     while elapsed < max_wait:
+        if manager._test_abort_requested:
+            if app.socketio is not None:
+                app.socketio.emit("test_done", {"done": True, "aborted": True})
+            return
         if trace_exists():
             break
         time.sleep(poll_interval)
@@ -1202,6 +1202,10 @@ def _replay_recorded_episode():
     # Wait for flag to be removed (episode finished, trace complete)
     elapsed = 0.0
     while elapsed < max_wait:
+        if manager._test_abort_requested:
+            if app.socketio is not None:
+                app.socketio.emit("test_done", {"done": True, "aborted": True})
+            return
         if not flag_exists():
             break
         time.sleep(poll_interval)
@@ -1237,6 +1241,10 @@ def _replay_recorded_episode():
             with open(_RECORD_TRACE_PATH, "r") as f:
                 lines = f.readlines()
         for line in lines:
+            if manager._test_abort_requested:
+                if app.socketio is not None:
+                    app.socketio.emit("test_done", {"done": True, "aborted": True})
+                return
             line = line.strip()
             if not line:
                 continue
@@ -1248,7 +1256,12 @@ def _replay_recorded_episode():
                 break
             if app.socketio is not None:
                 app.socketio.emit("test_state", state)
-            time.sleep(frame_delay)
+            # Sleep in small chunks so abort is detected promptly
+            slept = 0.0
+            while slept < frame_delay and not manager._test_abort_requested:
+                chunk = min(0.05, frame_delay - slept)
+                time.sleep(chunk)
+                slept += chunk
         if app.socketio is not None:
             app.socketio.emit("test_done", {"done": True, "aborted": False})
     except Exception as e:
@@ -1278,7 +1291,6 @@ def _run_test_simulation(
     origin_stats: Dict[str, int | float],
     initial_positions: Dict[str, list] | None = None,
     base_lifetime_sec: float = 600.0,
-    run_one_episode: bool = False,
 ):
     """Run test env with evolutionary policies or RLlib shared policy."""
     print(
@@ -1290,7 +1302,6 @@ def _run_test_simulation(
             "max_steps": 2000,
             "base_lifetime_sec": base_lifetime_sec,
             "max_neighbors": 50,
-            "reward_border_only": True,
         })
         options = {"positions": initial_positions} if initial_positions else None
         obs, _ = env.reset(options=options)
@@ -1380,24 +1391,6 @@ def _run_test_simulation(
                     print(f"[DEBUG] step={step} {aid} action={act}")
 
             obs, rewards, terminateds, _, _ = env.step(actions)
-            if run_one_episode and terminateds.get("__all__", False):
-                state = env.get_state_for_viz()
-                num_active = state["num_active_drones"]
-                if avg_conn_count > 0:
-                    state["average_connectivity_ratio"] = avg_conn_sum / avg_conn_count
-                state["origin_episodes_total"] = int(origin_stats.get("episodes_total", 0) or 0)
-                state["origin_timesteps_total"] = int(origin_stats.get("timesteps_total", 0) or 0)
-                if reward_steps > 0:
-                    state["sim_reward_mean"] = round(reward_sum / reward_steps, 4)
-                cum = state.get("cumulative_total") or {}
-                if cum:
-                    state["cumulative_total_mean"] = round(
-                        sum(cum.get(aid, 0.0) for aid in env.agents) / max(1, len(env.agents)), 1
-                    )
-                if app.socketio is not None:
-                    app.socketio.emit("test_state", state)
-                break
-
             state = env.get_state_for_viz()
             num_active = state["num_active_drones"]
             curr_conn = state["current_connectivity_ratio"]

@@ -13,8 +13,8 @@ TIMESTEP_SEC = 1.0  # 1 step/sec; 0.25 caused 4x more steps → slow (policy inf
 BASE_LIFETIME_SEC = 600.0  # if drone never moves (10 minutes)
 # Collision / reward-related thresholds (meters)
 COLLISION_KILL_RADIUS = 2.0  # if drones pass within 2m of each other, both die
-COLLISION_DIST = 30.0  # gradient penalty from 20m down to 2m
-BORDER_MARGIN = 200.0  # penalty zone from edges; larger = push drones toward center
+COLLISION_DIST = COMM_RANGE * 0.8  # 80% of coverage; gradient proximity penalty from 80m down to 2m
+BORDER_MARGIN = FIELD_SIZE * 0.05  # 5% of edge; penalty zone from edges
 # Flexible observation: max neighbor slots (overflow aggregated into last slot)
 MAX_NEIGHBORS_DEFAULT = 50
 
@@ -23,11 +23,21 @@ def _dist(p1: np.ndarray, p2: np.ndarray) -> float:
     return float(np.linalg.norm(p2 - p1))
 
 
+def _normalize_angle(a: float) -> float:
+    """Normalize angle to [-pi, pi]."""
+    while a > np.pi:
+        a -= 2 * np.pi
+    while a < -np.pi:
+        a += 2 * np.pi
+    return float(a)
+
+
 class DroneSwarmEnv(MultiAgentEnv):
     """
     Multi-agent drone swarm environment.
     - 500x500m field, 100m comm range, 1 second timesteps
-    - Drones choose speed (0-20 m/s) and heading
+    - Drones choose speed (0-max_speed m/s) and heading
+    - Turn rate capped at 90°/step when moving; stopped drones can go any direction
     - Energy: base cost per step; extra cost when speed > 10 m/s
     - Auto-connect when within 100m of another drone
     - Individual rewards per agent
@@ -58,19 +68,18 @@ class DroneSwarmEnv(MultiAgentEnv):
         self.base_lifetime_sec = float(config.get("base_lifetime_sec", BASE_LIFETIME_SEC))
         self.max_neighbors = int(config.get("max_neighbors", MAX_NEIGHBORS_DEFAULT))
         self.reward_scale = float(config.get("reward_scale", 1.0))
-        self.reward_border_only = bool(config.get("reward_border_only", False))
         self.use_relative_heading = bool(config.get("use_relative_heading", False))
 
         self.possible_agents = [f"drone_{i}" for i in range(self.n_agents)]
         self.agents = self.possible_agents.copy()
 
         # Flexible observation: Dict with own, neighbors (padded), mask (permutation-invariant)
-        # own: [x, y, vx, vy, norm_energy, 0]
+        # own: [x, y, vx, vy, norm_energy, norm_dist_to_border, norm_component_ratio]
         # neighbors: (max_neighbors+1, 3) - [rel_x, rel_y, connected] per slot
         # mask: (max_neighbors+1,) - 1 for real, 0 for pad
         num_slots = self.max_neighbors + 1
         self._obs_space = gym.spaces.Dict({
-            "own": gym.spaces.Box(low=-1.0, high=1.0, shape=(6,), dtype=np.float32),
+            "own": gym.spaces.Box(low=-1.0, high=1.0, shape=(7,), dtype=np.float32),
             "neighbors": gym.spaces.Box(low=-1.0, high=1.0, shape=(num_slots, 3), dtype=np.float32),
             "mask": gym.spaces.Box(low=0.0, high=1.0, shape=(num_slots,), dtype=np.float32),
         })
@@ -100,7 +109,6 @@ class DroneSwarmEnv(MultiAgentEnv):
         self._cumulative_collision: dict[str, float] = {}
         self._cumulative_border: dict[str, float] = {}
         self._cumulative_total: dict[str, float] = {}
-        self._prev_num_conn: dict[str, int] = {}  # for one-time k-connectivity transition bonuses
 
     def reset(self, *, seed=None, options=None):
         super().reset(seed=seed, options=options)
@@ -135,7 +143,6 @@ class DroneSwarmEnv(MultiAgentEnv):
         self._cumulative_collision = {aid: 0.0 for aid in self.agents}
         self._cumulative_border = {aid: 0.0 for aid in self.agents}
         self._cumulative_total = {aid: 0.0 for aid in self.agents}
-        self._prev_num_conn = {aid: -1 for aid in self.agents}  # -1 = no previous step
 
         obs = self._get_obs()
         return obs, {}
@@ -144,8 +151,8 @@ class DroneSwarmEnv(MultiAgentEnv):
         self._step_count += 1
 
         # Update velocities based on actions
-        # heading_norm: absolute when use_relative_heading=False; relative (turn rate) when True
-        MAX_TURN_PER_STEP = np.pi / 2  # 90° max turn per step (for relative mode)
+        # Movement model: max speed, 90° turn cap when moving, no reverse unless stopped
+        STOPPED_THRESHOLD = 0.01  # m/s below which drone is considered stopped
         for aid, action in action_dict.items():
             speed_norm = float(action[0])
             heading_norm = float(action[1])
@@ -155,19 +162,22 @@ class DroneSwarmEnv(MultiAgentEnv):
             # Clamp to action space bounds (policy may output outside)
             speed_norm = np.clip(speed_norm, 0.0, 1.0)
             heading_norm = np.clip(heading_norm, -1.0, 1.0)
-            speed = speed_norm * self.max_speed
-            if self.use_relative_heading:
-                # Relative: policy outputs "turn left/right" - adds to current heading
-                v = self.velocities.get(aid, np.zeros(2, dtype=np.float32))
-                vnorm = float(np.linalg.norm(v))
-                if vnorm > 0.01:
-                    current_heading = np.arctan2(v[1], v[0])
-                else:
-                    current_heading = 0.0
-                new_heading = current_heading + heading_norm * MAX_TURN_PER_STEP
-            else:
-                # Absolute: policy outputs world direction (original behavior)
+            speed = min(speed_norm * self.max_speed, self.max_speed)
+
+            v = self.velocities.get(aid, np.zeros(2, dtype=np.float32))
+            vnorm = float(np.linalg.norm(v))
+
+            if vnorm <= STOPPED_THRESHOLD:
+                # Stopped: can move to any direction or stay still
                 new_heading = heading_norm * np.pi
+            else:
+                # Moving: direction change capped at 90° per step (cannot reverse)
+                current_heading = np.arctan2(v[1], v[0])
+                desired_heading = heading_norm * np.pi
+                delta = _normalize_angle(desired_heading - current_heading)
+                delta = np.clip(delta, -np.pi / 2, np.pi / 2)
+                new_heading = _normalize_angle(current_heading + delta)
+
             vx = speed * np.cos(new_heading)
             vy = speed * np.sin(new_heading)
             self.velocities[aid] = np.array([vx, vy], dtype=np.float32)
@@ -215,11 +225,12 @@ class DroneSwarmEnv(MultiAgentEnv):
                 ):
                     self.lifetimes[aid] = 0.0
                     self.lifetimes[oid] = 0.0
-                    penalty = self.COLLISION_DEATH_PENALTY * self.reward_scale
-                    self._cumulative_total[aid] = self._cumulative_total.get(aid, 0.0) + penalty
-                    self._cumulative_total[oid] = self._cumulative_total.get(oid, 0.0) + penalty
-                    self._cumulative_collision[aid] = self._cumulative_collision.get(aid, 0.0) + penalty
-                    self._cumulative_collision[oid] = self._cumulative_collision.get(oid, 0.0) + penalty
+                    # Cumulative: add full penalty (not scaled) to collision sum
+                    death_penalty_full = self.COLLISION_DEATH_PENALTY
+                    self._cumulative_total[aid] = self._cumulative_total.get(aid, 0.0) + death_penalty_full
+                    self._cumulative_total[oid] = self._cumulative_total.get(oid, 0.0) + death_penalty_full
+                    self._cumulative_collision[aid] = self._cumulative_collision.get(aid, 0.0) + death_penalty_full
+                    self._cumulative_collision[oid] = self._cumulative_collision.get(oid, 0.0) + death_penalty_full
                     collision_death_agents.add(aid)
                     collision_death_agents.add(oid)
                     any_dead = True
@@ -240,9 +251,6 @@ class DroneSwarmEnv(MultiAgentEnv):
                     continue  # dead drones do not participate in comms
                 if _dist(self.positions[aid], self.positions[oid]) <= self.comm_range:
                     connected_pairs.append((aid, oid))
-
-        # Check if k-connectivity achieved among all live drones (single component + each has >= k neighbors)
-        k_connectivity_achieved = self._check_k_connectivity_achieved(connected_pairs)
 
         # For each connected pair: update direct positions, then exchange full neighbor lists
         for a, b in connected_pairs:
@@ -272,12 +280,6 @@ class DroneSwarmEnv(MultiAgentEnv):
         for aid in collision_death_agents:
             rewards[aid] = rewards.get(aid, 0.0) + self.COLLISION_DEATH_PENALTY * self.reward_scale
 
-        # If k-connectivity achieved: add large reward to all living, end episode
-        if k_connectivity_achieved and not self.reward_border_only:
-            for aid in self.agents:
-                if self.lifetimes.get(aid, 0.0) > 0.0:
-                    rewards[aid] = rewards.get(aid, 0.0) + self.K_CONNECTIVITY_ACHIEVED_BONUS * self.reward_scale
-
         # Update cumulative rewards/penalties over timesteps (only for alive drones)
         for aid in self.agents:
             if self.lifetimes.get(aid, 0.0) <= 0.0:
@@ -289,8 +291,7 @@ class DroneSwarmEnv(MultiAgentEnv):
             self._cumulative_total[aid] = self._cumulative_total.get(aid, 0.0) + rewards.get(aid, 0.0)
 
         num_active = sum(1 for aid in self.agents if self.lifetimes.get(aid, 0.0) > 0.0)
-        end_on_k = k_connectivity_achieved and not self.reward_border_only
-        terminateds = {"__all__": num_active == 0 or self._step_count >= self.max_steps or end_on_k}
+        terminateds = {"__all__": num_active == 0 or self._step_count >= self.max_steps}
         truncateds = {"__all__": False}
         infos = {
             aid: {
@@ -304,19 +305,62 @@ class DroneSwarmEnv(MultiAgentEnv):
 
         return obs, rewards, terminateds, truncateds, infos
 
+    def _get_component_sizes(self) -> dict[str, int]:
+        """Compute size of each alive drone's connected component. Dead drones get 0."""
+        alive = {aid for aid in self.agents if self.lifetimes.get(aid, 0.0) > 0.0}
+        if not alive:
+            return {aid: 0 for aid in self.agents}
+        # Build adjacency for alive drones
+        adj: dict[str, set[str]] = {aid: set() for aid in alive}
+        for i, a in enumerate(self.agents):
+            for j, b in enumerate(self.agents):
+                if i >= j or a not in alive or b not in alive:
+                    continue
+                if _dist(self.positions[a], self.positions[b]) <= self.comm_range:
+                    adj[a].add(b)
+                    adj[b].add(a)
+        # BFS to get component sizes
+        comp_size: dict[str, int] = {}
+        visited: set[str] = set()
+
+        def bfs(start: str) -> list[str]:
+            stack = [start]
+            component: list[str] = []
+            while stack:
+                node = stack.pop()
+                if node in visited:
+                    continue
+                visited.add(node)
+                component.append(node)
+                for nei in adj.get(node, set()):
+                    if nei not in visited:
+                        stack.append(nei)
+            return component
+
+        for aid in alive:
+            if aid not in visited:
+                component = bfs(aid)
+                sz = len(component)
+                for n in component:
+                    comp_size[n] = sz
+        return {aid: comp_size.get(aid, 0) for aid in self.agents}
+
     def _get_obs(self) -> dict:
         """
         Per-drone flexible observation (permutation-invariant: no node IDs, order-independent).
         We only know connected vs disconnected - not alive vs dead. Dead drones appear as
         disconnected (last known position, connected=0). Include ALL other drones in fixed
         order so slot count never changes when distant drones die (no info leak).
-        - own: [x, y, vx, vy, norm_energy, norm_dist_to_border] (normalized; last = min_dist/BORDER_MARGIN, 0=at edge, 1=safe)
+        - own: [x, y, vx, vy, norm_energy, norm_dist_to_border, norm_component_ratio]
+          - norm_component_ratio: size of own component / n_agents (initial), in [0,1]
         - neighbors: ALL other drones in fixed order by id. Each slot [rel_x, rel_y, connected].
           - rel_x, rel_y: relative position (real if connected, last known if disconnected)
           - connected: 1 if in range, 0 if disconnected (dead drones appear disconnected)
         - mask: 1 for real slots, 0 for pad
         """
         num_slots = self.max_neighbors + 1
+        n_agents = len(self.agents)
+        comp_sizes = self._get_component_sizes()
         out: dict[str, dict] = {}
 
         for aid in self.agents:
@@ -333,7 +377,9 @@ class DroneSwarmEnv(MultiAgentEnv):
             vy = float(np.clip(vel[1], -self.max_speed, self.max_speed)) / self.max_speed
             min_dist = min(pos[0], self.field_size - pos[0], pos[1], self.field_size - pos[1])
             norm_dist_to_border = min(1.0, float(min_dist) / BORDER_MARGIN)  # 0=at edge, 1=safe
-            own = np.array([px, py, vx, vy, norm_energy, norm_dist_to_border], dtype=np.float32)
+            comp_sz = comp_sizes.get(aid, 0)
+            norm_component_ratio = comp_sz / n_agents if n_agents > 0 else 0.0
+            own = np.array([px, py, vx, vy, norm_energy, norm_dist_to_border, norm_component_ratio], dtype=np.float32)
 
             # Include ALL other drones in fixed order (by id). Dead = disconnected (same rep).
             neighbors_list: list[tuple[float, float, float]] = []
@@ -377,24 +423,21 @@ class DroneSwarmEnv(MultiAgentEnv):
             }
         return out
 
-    # One-time bonuses for k-connectivity transitions (large)
-    K_GAIN_BONUS = 50.0
-    K_LOSS_PENALTY = -50.0
     COLLISION_DEATH_PENALTY = -100.0  # big penalty when drone dies due to collision
-    K_CONNECTIVITY_ACHIEVED_BONUS = 200.0  # large reward to all living when k-connectivity achieved
+    NEIGHBOR_BONUS_PER_NEIGHBOR = 0.4  # stepwise bonus per neighbor, capped at k+1
 
     def _compute_rewards(self) -> tuple[dict[str, float], dict[str, tuple[float, float, float]]]:
         """
         Reward shaping:
-        - <k: moving = small bonus (seek connections); not moving = penalty.
-        - k, k+1: discourage moving (reward when still, penalty when moving).
-        - k+2: small reward when moving (encourage spreading/reconnecting).
-        - One-time large bonus when gaining k connectivity; large penalty when losing it.
-        - Collision and border penalties unchanged.
+        - Connectivity: neighborship bonus (+0.2 per neighbor, capped at k+1) scaled by component ratio;
+          isolation penalty (-0.4 when none, not scaled).
+        - Collision and border penalties.
         """
         rewards: dict[str, float] = {}
         components: dict[str, tuple[float, float, float]] = {}
         k = max(1, int(self.k_connectivity))
+        n_agents = len(self.agents)
+        comp_sizes = self._get_component_sizes()
 
         for aid in self.agents:
             if self.lifetimes.get(aid, 0.0) <= 0.0:
@@ -403,6 +446,7 @@ class DroneSwarmEnv(MultiAgentEnv):
                 continue
 
             pos = self.positions[aid]
+            k = max(1, int(self.k_connectivity))
 
             num_conn = 0
             min_dist_to_border = min(
@@ -413,6 +457,8 @@ class DroneSwarmEnv(MultiAgentEnv):
             for oid in self.agents:
                 if oid == aid:
                     continue
+                if self.lifetimes.get(oid, 0.0) <= 0.0:
+                    continue  # dead drones do not count as neighbors
                 d = _dist(pos, self.positions[oid])
                 if d <= self.comm_range:
                     num_conn += 1
@@ -420,88 +466,25 @@ class DroneSwarmEnv(MultiAgentEnv):
                     frac = (COLLISION_DIST - d) / (COLLISION_DIST - COLLISION_KILL_RADIUS)
                     collision_penalty -= 3.0 * frac
 
-            # Per-timestep connectivity rewards (disabled when reward_border_only)
-            if self.reward_border_only:
-                connectivity_reward = 0.0
-            else:
-                prev = self._prev_num_conn.get(aid, -1)
-                speed = float(np.linalg.norm(self.velocities.get(aid, np.zeros(2))))
-                is_moving = speed > 0.1
-                if num_conn < k:
-                    if is_moving:
-                        connectivity_reward = 0.05  # small bonus for moving to seek connections
-                    else:
-                        connectivity_reward = -0.15 * (k - num_conn)
-                elif num_conn == k:
-                    connectivity_reward = 0.1 if not is_moving else 0.05
-                elif num_conn == k + 1:
-                    connectivity_reward = 0.1 if not is_moving else 0.00
-                else:  # num_conn >= k + 2
-                    connectivity_reward = 0.05 if is_moving else 0.0
-
-                # One-time bonus when gaining k connectivity
-                if prev >= 0 and prev < k and num_conn >= k:
-                    connectivity_reward += self.K_GAIN_BONUS
-                # One-time penalty when losing k connectivity
-                if prev >= 0 and prev >= k and num_conn < k:
-                    connectivity_reward += self.K_LOSS_PENALTY
-
-            self._prev_num_conn[aid] = num_conn
+            # Connectivity bonus: neighborship (scaled by component ratio) + isolation (not scaled)
+            norm_component_ratio = comp_sizes.get(aid, 0) / n_agents if n_agents > 0 else 0.0
+            neighborship_bonus = min(num_conn, k + 1) * self.NEIGHBOR_BONUS_PER_NEIGHBOR * norm_component_ratio
+            isolation_penalty = -0.4 if num_conn == 0 else 0.0
 
             border_penalty = 0.0
             if min_dist_to_border < BORDER_MARGIN:
-                border_penalty -= 18.0 * (BORDER_MARGIN - min_dist_to_border) / BORDER_MARGIN
+                border_penalty -= 15.0 * (BORDER_MARGIN - min_dist_to_border) / BORDER_MARGIN
             else:
                 # Reward per step when safely away from borders
                 # Was 0.08 - too weak vs -18 at edge (225:1 ratio). Policy got little positive signal.
-                border_penalty += 0.5
+                border_penalty += 0.1
 
-            total = connectivity_reward + collision_penalty + border_penalty
+            connectivity_bonus = neighborship_bonus + isolation_penalty
+            total = connectivity_bonus + collision_penalty + border_penalty
             rewards[aid] = total
-            components[aid] = (connectivity_reward, collision_penalty, border_penalty)
+            components[aid] = (connectivity_bonus, collision_penalty, border_penalty)
 
         return rewards, components
-
-    def _check_k_connectivity_achieved(self, connected_pairs: list[tuple[str, str]]) -> bool:
-        """
-        True if k-connectivity is achieved among all live drones:
-        - All live drones form a single connected component
-        - Every live drone has at least k neighbors
-        """
-        alive = {aid for aid in self.agents if self.lifetimes.get(aid, 0.0) > 0.0}
-        if len(alive) == 0:
-            return False
-        k = max(1, int(self.k_connectivity))
-
-        # Build adjacency and degree for alive drones only
-        adjacency: dict[str, set[str]] = {aid: set() for aid in alive}
-        for a, b in connected_pairs:
-            if a in alive and b in alive:
-                adjacency[a].add(b)
-                adjacency[b].add(a)
-
-        # Each drone must have >= k neighbors
-        for aid in alive:
-            if len(adjacency[aid]) < k:
-                return False
-
-        # All must form one component (DFS)
-        visited: set[str] = set()
-
-        def dfs(start: str) -> None:
-            stack = [start]
-            while stack:
-                node = stack.pop()
-                if node in visited:
-                    continue
-                visited.add(node)
-                for nei in adjacency[node]:
-                    if nei not in visited:
-                        stack.append(nei)
-
-        first = next(iter(alive))
-        dfs(first)
-        return len(visited) == len(alive)
 
     def get_state_for_viz(self) -> dict:
         """Return positions, connections, and graph-level stats for visualization."""
@@ -570,6 +553,7 @@ class DroneSwarmEnv(MultiAgentEnv):
         # Per-drone reward (per-step) and cumulative breakdown for tooltips
         rewards, _ = self._compute_rewards()
         neighbors = {aid: len(adjacency.get(aid, set())) for aid in self.agents}
+        component_size = self._get_component_sizes()
 
         # Per-drone position_tables: what each drone knows about others (for perception map)
         # Include: (1) non-NaN from internal table, (2) connected neighbors from positions (drone knows when in range)
@@ -603,6 +587,7 @@ class DroneSwarmEnv(MultiAgentEnv):
             "cumulative_border": dict(self._cumulative_border),
             "cumulative_total": dict(self._cumulative_total),
             "neighbors": neighbors,
+            "component_size": component_size,
             "connections": connections,
             "step": self._step_count,
             "num_drones": n,
