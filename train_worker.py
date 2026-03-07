@@ -361,6 +361,9 @@ def _run_rllib(data_dir: str, num_agents: int, max_steps: int, progress_path: st
         "max_neighbors": 50,
         "reward_scale": 0.01,  # Scale rewards so returns ~[-50,1]; vf_clip_param must match
     }
+    # LR schedule: decay after ~200–300 iters to avoid post-peak collapse (timestep = agent steps)
+    # ~38k agent steps/iter → 2e6 ≈ 52 iters, 5e6 ≈ 130 iters, 1e7 ≈ 260 iters
+    lr_schedule = [[0, 1e-4], [2e6, 6e-5], [5e6, 3e-5], [1e7, 1.5e-5]]
     config = (
         PPOConfig()
         .environment(
@@ -372,7 +375,8 @@ def _run_rllib(data_dir: str, num_agents: int, max_steps: int, progress_path: st
         .api_stack(enable_rl_module_and_learner=False, enable_env_runner_and_connector_v2=False)
         .training(
             train_batch_size=6400 if use_gpu else 4800,
-            lr=1e-4,  # Lower LR to reduce NaN risk (was 3e-4)
+            lr=1e-4,
+            lr_schedule=lr_schedule,
             entropy_coeff=0.01,
             grad_clip=1.0,  # Was 0.5 - too tight, slowed policy updates
             vf_clip_param=5000.0,  # Must exceed max squared value error; returns ~-50 → (50)^2=2500
@@ -428,6 +432,11 @@ def _run_rllib(data_dir: str, num_agents: int, max_steps: int, progress_path: st
     ts_cum = 0
     prev_rl_ep = 0
     prev_rl_ts = 0
+    best_mean_reward = float("-inf")
+    best_iteration = 0
+    best_weights_path = os.path.join(data_dir, "train_weights_best.pkl")
+    iterations_since_best = 0
+    AUTO_PAUSE_ITERS = 100  # auto-pause when mean return below best for this many iters (not cancel)
 
     while True:
         if os.path.exists(stop_path):
@@ -491,6 +500,20 @@ def _run_rllib(data_dir: str, num_agents: int, max_steps: int, progress_path: st
         except (TypeError, KeyError):
             pass
 
+        if mean_reward > best_mean_reward:
+            best_mean_reward = mean_reward
+            best_iteration = iteration
+            iterations_since_best = 0
+            try:
+                with open(best_weights_path, "wb") as f:
+                    pickle.dump({"_mode": TRAIN_MODE_RLLIB, "weights": algo.get_weights()}, f)
+                print(f"[WORKER] New best ep_return_mean={mean_reward:.2f} at iter={iteration}", flush=True)
+            except OSError:
+                pass
+        else:
+            if best_iteration > 0:
+                iterations_since_best += 1
+
         log_line = f"[WORKER] iter={iteration} ep={episodes} ts={timesteps} envs={num_env_runners} ep_return_mean={mean_reward:.2f}{loss_str}"
         progress = {
             "status": "training",
@@ -499,6 +522,8 @@ def _run_rllib(data_dir: str, num_agents: int, max_steps: int, progress_path: st
             "timesteps_total": timesteps,
             "episode_reward_mean": mean_reward,
             "iteration": iteration,
+            "best_episode_reward_mean": best_mean_reward,
+            "best_iteration": best_iteration,
             "device": device_name,
             "log_line": log_line,
         }
@@ -520,6 +545,14 @@ def _run_rllib(data_dir: str, num_agents: int, max_steps: int, progress_path: st
 
         if iteration % 5 == 0:
             print(f"[WORKER] iter={iteration} ep={episodes} ts={timesteps} envs={num_env_runners} ep_return_mean={mean_reward:.2f}{loss_str}", flush=True)
+
+        if best_iteration > 0 and iterations_since_best >= AUTO_PAUSE_ITERS:
+            progress["status"] = "paused"
+            progress["log_line"] = f"[WORKER] Auto-paused (no improvement for {AUTO_PAUSE_ITERS} iters). Best at iter={best_iteration}. Click Start to resume."
+            with open(progress_path, "w") as f:
+                json.dump(progress, f)
+            print(progress["log_line"], flush=True)
+            break
 
     return progress_path, device_name
 
@@ -559,12 +592,14 @@ def main():
     with open(progress_path, "w") as f:
         json.dump(progress, f)
     if was_canceled:
-        if os.path.exists(weights_path):
-            try:
-                os.remove(weights_path)
-                print("[WORKER] Removed train_weights.pkl (canceled)", flush=True)
-            except OSError as e:
-                print(f"[WORKER] Could not remove weights: {e}", flush=True)
+        best_weights_path = os.path.join(data_dir, "train_weights_best.pkl")
+        for path, name in [(weights_path, "train_weights.pkl"), (best_weights_path, "train_weights_best.pkl")]:
+            if os.path.exists(path):
+                try:
+                    os.remove(path)
+                    print(f"[WORKER] Removed {name} (canceled)", flush=True)
+                except OSError as e:
+                    print(f"[WORKER] Could not remove {name}: {e}", flush=True)
         try:
             os.remove(canceled_flag)
         except OSError:

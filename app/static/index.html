@@ -329,8 +329,8 @@
 
         // Draw connections (computed from positions so they update when dragging)
         const connections = computeConnections(state.positions, energy, COMM_RANGE);
-        ctx.strokeStyle = "rgba(148, 163, 184, 0.9)";
-        ctx.lineWidth = 3;
+        ctx.strokeStyle = "rgba(80, 100, 130, 0.95)";
+        ctx.lineWidth = 5;
         connections.forEach((c) => {
             const pa = state.positions[c.a];
             const pb = state.positions[c.b];
@@ -445,10 +445,11 @@
         const [testOrigin, setTestOrigin] = useState(null);
         const [lastState, setLastState] = useState(null);
         const [testRunning, setTestRunning] = useState(false);
-        const [simSteps, setSimSteps] = useState(500);
+        const [simSteps, setSimSteps] = useState(1000);
         const [simDrones, setSimDrones] = useState(8);
         const [simBattery, setSimBattery] = useState(600);
         const [simSpeed, setSimSpeed] = useState(16);
+        const [useBestWeights, setUseBestWeights] = useState(false);
         const [testPaused, setTestPaused] = useState(false);
         const [draggingId, setDraggingId] = useState(null);
         const [hoveredDroneId, setHoveredDroneId] = useState(null);
@@ -939,7 +940,7 @@
           await fetch("/test/run", {
             method: "POST",
             headers: { "Content-Type": "application/json" },
-            body: JSON.stringify({ steps: simSteps, num_agents: simDrones, base_lifetime_sec: simBattery, speed: simSpeed, positions: lastState.positions }),
+            body: JSON.stringify({ steps: simSteps, num_agents: simDrones, base_lifetime_sec: simBattery, speed: simSpeed, positions: lastState.positions, use_best_weights: useBestWeights }),
           });
         };
 
@@ -1236,6 +1237,16 @@
                     }}
                   />
                   <span style={{ minWidth: "32px" }}>{simSpeed}x</span>
+                </label>
+                <label style={{ display: "flex", alignItems: "center", gap: "6px", fontSize: "0.85rem", color: "#4b5563", cursor: testRunning ? "default" : "pointer" }}>
+                  <input
+                    type="checkbox"
+                    checked={useBestWeights}
+                    disabled={testRunning}
+                    onChange={(e) => setUseBestWeights(e.target.checked)}
+                    style={{ opacity: testRunning ? 0.6 : 1 }}
+                  />
+                  Start with best weights
                 </label>
               </div>
               <div className="controls" style={{ alignItems: "center", flexWrap: "wrap" }}>

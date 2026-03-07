@@ -29,6 +29,7 @@ from models.drone_policy import DronePolicy
 _PROJECT_ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 _PROGRESS_PATH = os.path.join(_PROJECT_ROOT, "train_progress.json")
 _WEIGHTS_PATH = os.path.join(_PROJECT_ROOT, "train_weights.pkl")
+_BEST_WEIGHTS_PATH = os.path.join(_PROJECT_ROOT, "train_weights_best.pkl")
 _STOP_PATH = os.path.join(_PROJECT_ROOT, "train_stop.flag")
 _CANCELED_FLAG_PATH = os.path.join(_PROJECT_ROOT, "train_canceled.flag")
 _CONFIG_PATH = os.path.join(_PROJECT_ROOT, "train_config.json")
@@ -66,6 +67,13 @@ def _weights_path_on_host(manager: "TrainingManager") -> str:
     if manager._train_host:
         return os.path.join(manager._train_remote_path, "train_weights.pkl").replace("\\", "/")
     return _WEIGHTS_PATH
+
+
+def _best_weights_path_on_host(manager: "TrainingManager") -> str:
+    """Return path to best-weights file (local or remote)."""
+    if manager._train_host:
+        return os.path.join(manager._train_remote_path, "train_weights_best.pkl").replace("\\", "/")
+    return _BEST_WEIGHTS_PATH
 
 
 def _load_progress(manager: "TrainingManager") -> dict | None:
@@ -531,10 +539,11 @@ class TrainingManager:
                         capture_output=True,
                         timeout=5,
                     )
-                    # Remove weights on remote immediately
+                    # Remove weights on remote immediately (current + best)
                     remote_weights = _weights_path_on_host(self)
+                    remote_best = _best_weights_path_on_host(self)
                     subprocess.run(
-                        ["ssh", "-o", "BatchMode=yes", "-o", "ConnectTimeout=3", self._train_host, f"rm -f {remote_weights!r}"],
+                        ["ssh", "-o", "BatchMode=yes", "-o", "ConnectTimeout=3", self._train_host, f"rm -f {remote_weights!r} {remote_best!r}"],
                         capture_output=True,
                         timeout=5,
                     )
@@ -546,13 +555,14 @@ class TrainingManager:
                         pass
                 except OSError:
                     pass
-                # Remove weights immediately when canceling
-                if os.path.exists(_WEIGHTS_PATH):
-                    try:
-                        os.remove(_WEIGHTS_PATH)
-                        print("[TRAIN] Removed train_weights.pkl (canceled)", flush=True)
-                    except OSError as e:
-                        print(f"[TRAIN] Could not remove weights: {e}", flush=True)
+                # Remove weights immediately when canceling (current + best)
+                for path, name in [(_WEIGHTS_PATH, "train_weights.pkl"), (_BEST_WEIGHTS_PATH, "train_weights_best.pkl")]:
+                    if os.path.exists(path):
+                        try:
+                            os.remove(path)
+                            print(f"[TRAIN] Removed {name} (canceled)", flush=True)
+                        except OSError as e:
+                            print(f"[TRAIN] Could not remove {name}: {e}", flush=True)
         if self._train_host:
             try:
                 remote_stop = os.path.join(self._train_remote_path, "train_stop.flag").replace("\\", "/")
@@ -656,6 +666,10 @@ class TrainingManager:
                 print(f"[TRAIN] poll error: {e}")
             time.sleep(0.5)
 
+        # Process exited (paused or auto-paused); allow Start to resume
+        self._train_running.clear()
+        self._train_proc = None
+
         if app.socketio is not None:
             if self._train_canceled:
                 idle_progress = {
@@ -689,6 +703,9 @@ class TrainingManager:
                     if self._train_started_at is not None
                     else 0
                 )
+                log_line = "[WORKER] Training paused"
+                mean_r = 0.0
+                device = "—"
                 try:
                     p = _load_progress(self)
                     if p:
@@ -696,10 +713,10 @@ class TrainingManager:
                         device = _device_display(p.get("device", "—"), self)
                         train_mode = p.get("train_mode", train_mode)
                         iteration = int(p.get("iteration", iteration))
-                    else:
-                        device = "—"
+                        if p.get("log_line"):
+                            log_line = p["log_line"]  # e.g. auto-pause message with "Click Start to resume"
                 except Exception:
-                    device = "—"
+                    pass
                 emit_payload = {
                     "status": "paused",
                     "train_mode": train_mode,
@@ -709,7 +726,7 @@ class TrainingManager:
                     "iteration": iteration,
                     "training_elapsed_seconds": elapsed,
                     "device": device,
-                    "log_line": "[WORKER] Training paused",
+                    "log_line": log_line,
                 }
             app.socketio.emit("train_status", emit_payload)
 
@@ -781,6 +798,56 @@ class TrainingManager:
             except Exception:
                 return False
         return os.path.exists(_WEIGHTS_PATH)
+
+    def has_best_weights(self) -> bool:
+        """True if best-weights checkpoint exists (from auto-pause / peak performance)."""
+        if self._train_host:
+            try:
+                remote_path = _best_weights_path_on_host(self)
+                result = subprocess.run(
+                    ["ssh", "-o", "BatchMode=yes", "-o", "ConnectTimeout=3", self._train_host, f"test -f {remote_path!r}"],
+                    capture_output=True,
+                    timeout=5,
+                )
+                return result.returncode == 0
+            except Exception:
+                return False
+        return os.path.exists(_BEST_WEIGHTS_PATH)
+
+    def snapshot_best_weights(self) -> Dict:
+        """Return weights from best checkpoint (train_weights_best.pkl), or empty dict if missing."""
+        if self._train_host:
+            try:
+                import tempfile
+                remote_path = _best_weights_path_on_host(self)
+                with tempfile.NamedTemporaryFile(delete=False, suffix=".pkl") as tf:
+                    tmp_path = tf.name
+                try:
+                    result = subprocess.run(
+                        ["scp", "-o", "BatchMode=yes", "-o", "ConnectTimeout=5", f"{self._train_host}:{remote_path}", tmp_path],
+                        capture_output=True,
+                        timeout=15,
+                    )
+                    if result.returncode != 0:
+                        return {}
+                    with open(tmp_path, "rb") as f:
+                        return pickle.load(f)
+                finally:
+                    try:
+                        os.unlink(tmp_path)
+                    except OSError:
+                        pass
+            except Exception as e:
+                print(f"[TEST] Failed to fetch best weights from {self._train_host}: {e}", flush=True)
+                return {}
+        if not os.path.exists(_BEST_WEIGHTS_PATH):
+            return {}
+        try:
+            with open(_BEST_WEIGHTS_PATH, "rb") as f:
+                return pickle.load(f)
+        except (pickle.UnpicklingError, EOFError, OSError) as e:
+            print(f"[TEST] Corrupted best weights file ({e})", flush=True)
+            return {}
 
     def invalidate_test_algo_cache(self) -> None:
         """Clear cached inference so next snapshot/run uses fresh weights."""
@@ -1022,30 +1089,43 @@ def run_test_route():
     Accepts optional initial_positions from client (e.g. after user edits).
     """
     data = request.json or {}
-    num_steps = int(data.get("steps", 500))
+    num_steps = int(data.get("steps", 1000))
     num_agents = int(data.get("num_agents", manager.num_agents))
     base_lifetime_sec = float(data.get("base_lifetime_sec", 600.0))
     initial_positions = data.get("positions")  # optional: { "drone_0": [x,y], ... }
+    use_best_weights = bool(data.get("use_best_weights", False))
     with manager._test_speed_lock:
         manager._test_speed = max(0.25, min(32.0, float(data.get("speed", 1.0))))
-    print(f"[TEST] /test/run called with num_steps={num_steps}, num_agents={num_agents}, base_lifetime_sec={base_lifetime_sec}, has_positions={bool(initial_positions)}")
+    print(f"[TEST] /test/run called with num_steps={num_steps}, num_agents={num_agents}, base_lifetime_sec={base_lifetime_sec}, has_positions={bool(initial_positions)}, use_best_weights={use_best_weights}")
 
-    # Require that training has produced weights at least once.
-    if not manager.has_trained_weights():
-        print("[TEST] /test/run aborted: no trained weights yet (run training first)")
-        return (
-            jsonify(
-                {
-                    "status": "error",
-                    "message": "No trained policy available yet. Start training before running a test snapshot.",
-                }
-            ),
-            400,
-        )
+    if use_best_weights:
+        if not manager.has_best_weights():
+            print("[TEST] /test/run aborted: use_best_weights requested but no best checkpoint (run training until a best is saved)")
+            return (
+                jsonify(
+                    {
+                        "status": "error",
+                        "message": "No best-weights checkpoint. Run training until performance improves at least once (best is saved automatically).",
+                    }
+                ),
+                400,
+            )
+    else:
+        if not manager.has_trained_weights():
+            print("[TEST] /test/run aborted: no trained weights yet (run training first)")
+            return (
+                jsonify(
+                    {
+                        "status": "error",
+                        "message": "No trained policy available yet. Start training before running a test snapshot.",
+                    }
+                ),
+                400,
+            )
 
-    # Always use fresh weights from disk so snapshot matches latest training
+    # Always use fresh weights from disk so snapshot matches selection
     manager.invalidate_test_algo_cache()
-    weights = manager.snapshot_weights()
+    weights = manager.snapshot_best_weights() if use_best_weights else manager.snapshot_weights()
     if not weights:
         return (
             jsonify({"status": "error", "message": "No trained weights available. Run training first."}),
