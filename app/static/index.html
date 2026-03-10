@@ -118,16 +118,54 @@
         color: #1d4ed8;
         font-size: 0.75rem;
       }
+      .sim-canvas-row {
+        display: flex;
+        flex-direction: row;
+        gap: 12px;
+        align-items: flex-start;
+        flex-wrap: wrap;
+      }
       .canvas-wrapper {
         position: relative;
         border-radius: 10px;
         overflow: hidden;
         border: 1px solid rgba(209, 213, 219, 0.8);
         background: #e8f0e8;
+        flex: 0 0 auto;
         width: 100%;
         max-width: 616px;
         aspect-ratio: 1;
-        margin: 0 auto;
+      }
+      .sim-stats-pane {
+        flex: 1;
+        min-width: 200px;
+        padding: 10px 12px;
+        background: #f8fafc;
+        border: 1px solid rgba(203, 213, 219, 0.8);
+        border-radius: 10px;
+        font-size: 0.85rem;
+        color: #334155;
+      }
+      .sim-stats-pane h4 {
+        margin: 0 0 8px 0;
+        font-size: 0.9rem;
+        color: #1e293b;
+      }
+      .sim-stats-pane dl {
+        margin: 0;
+        display: grid;
+        gap: 4px 16px;
+        grid-template-columns: auto 1fr;
+      }
+      .sim-stats-pane dt {
+        margin: 0;
+        font-weight: 500;
+        color: #64748b;
+      }
+      .sim-stats-pane dd {
+        margin: 0;
+        text-align: right;
+        font-variant-numeric: tabular-nums;
       }
       #sim-canvas {
         position: absolute;
@@ -517,8 +555,10 @@
 
             const line = data.log_line;
             if (!line) return;
-            const m = line.match(/iter=(\d+)/);
-            const iter = m ? parseInt(m[1], 10) : null;
+            const iterFromPayload = typeof data.iteration === "number" ? data.iteration : null;
+            const m = line.match(/^\[WORKER\]\s*iter=(\d+)/);
+            const iterFromLine = m ? parseInt(m[1], 10) : null;
+            const iter = iterFromPayload ?? iterFromLine;
             if (iter != null) {
               if (iter <= lastIterRef.current) return;
               lastIterRef.current = iter;
@@ -562,6 +602,10 @@
               step_reward_mean: state.step_reward_mean,
               sim_reward_mean: state.sim_reward_mean,
               cumulative_total_mean: state.cumulative_total_mean,
+              cumulative_total_sum: state.cumulative_total_sum,
+              mean_total_per_step: state.mean_total_per_step,
+              average_num_components: state.average_num_components,
+              average_distance_traveled_per_drone: state.average_distance_traveled_per_drone,
             });
             // Also pick up origin training stats if present
             if (
@@ -583,6 +627,9 @@
             setTestOrigin({
               episodes_total: meta.episodes_total ?? 0,
               timesteps_total: meta.timesteps_total ?? 0,
+              use_best_weights: meta.use_best_weights ?? false,
+              best_iteration: meta.best_iteration ?? null,
+              best_episode_reward_mean: meta.best_episode_reward_mean ?? null,
             });
           });
 
@@ -593,7 +640,8 @@
             setTestRunning(false);
             setTestPaused(false);
             setSimStatus(aborted ? "Simulation stopped — ready for new run" : "Test finished");
-            // Refresh lastState with fresh positions so next Start doesn't reuse end-of-run positions (fixes drones starting at edge)
+            // Refresh lastState with fresh positions so next Start doesn't reuse end-of-run positions (fixes drones starting at edge).
+            // Keep testStats so Simulation stats pane shows last run values until user resets.
             try {
               const res = await fetch("/test/create", {
                 method: "POST",
@@ -605,15 +653,6 @@
                 const state = data.state;
                 setLastState(state);
                 setSimDrones(state.num_drones);
-                setTestStats({
-                  num_drones: state.num_drones,
-                  num_active_drones: state.num_active_drones,
-                  num_components: state.num_components,
-                  largest_component_size: state.largest_component_size,
-                  current_connectivity_ratio: state.current_connectivity_ratio,
-                  average_connectivity_ratio: state.average_connectivity_ratio,
-                  step: state.step,
-                });
                 if (state.origin_episodes_total != null || state.origin_timesteps_total != null) {
                   setTestOrigin({
                     episodes_total: state.origin_episodes_total ?? 0,
@@ -1165,7 +1204,9 @@
                     <span style={{ color: "#94a3b8" }}>·</span>
                     <span>
                       {testOrigin
-                        ? `Based on training snapshot at episodes ${testOrigin.episodes_total} · timesteps ${testOrigin.timesteps_total}`
+                        ? (testOrigin.use_best_weights
+                            ? `Best weights (iter ${testOrigin.best_iteration}, reward ${typeof testOrigin.best_episode_reward_mean === "number" ? testOrigin.best_episode_reward_mean.toFixed(2) : "—"}) · episodes ${testOrigin.episodes_total} · timesteps ${testOrigin.timesteps_total}`
+                            : `Based on training snapshot at episodes ${testOrigin.episodes_total} · timesteps ${testOrigin.timesteps_total}`)
                         : "No training snapshot yet"}
                     </span>
                   </div>
@@ -1302,28 +1343,82 @@
                 )}
               </div>
 
-              <div className="status-bar">
+              <div className="status-bar" style={{ marginBottom: "1em" }}>
                 <div>{connected ? simStatus : "Disconnected"}</div>
                 <div>
                   {connected
                     ? (testStats
-                        ? `Step ${testStats.step} · Drones: ${testStats.num_drones} (alive ${testStats.num_active_drones}) · Components: ${testStats.num_components} · Conn. ratio: ${testStats.current_connectivity_ratio.toFixed(2)} · Mean reward: ${typeof (testStats.sim_reward_mean ?? testStats.step_reward_mean) === "number" ? (testStats.sim_reward_mean ?? testStats.step_reward_mean).toFixed(3) : "—"} · Cumulative: ${typeof testStats.cumulative_total_mean === "number" ? testStats.cumulative_total_mean.toFixed(1) : "—"}`
+                        ? `Step ${testStats.step} · Drones: ${testStats.num_drones} (alive ${testStats.num_active_drones})`
                         : "No test run yet")
                     : "Reconnect to run simulations"}
                 </div>
               </div>
 
-              <div className="canvas-wrapper" ref={wrapperRef}>
-                <canvas id="sim-canvas" ref={canvasRef}></canvas>
-                {(hoveredDroneId || clickedDroneId) && testRunning && lastState && (
-                  <PerceptionTooltip
-                    droneId={hoveredDroneId || clickedDroneId}
-                    lastState={lastState}
-                    tooltipPos={tooltipPos}
-                    testPaused={testPaused}
-                    clickedDroneId={clickedDroneId}
-                  />
-                )}
+              <div className="sim-canvas-row">
+                <div className="canvas-wrapper" ref={wrapperRef}>
+                  <canvas id="sim-canvas" ref={canvasRef}></canvas>
+                  {(hoveredDroneId || clickedDroneId) && testRunning && lastState && (
+                    <PerceptionTooltip
+                      droneId={hoveredDroneId || clickedDroneId}
+                      lastState={lastState}
+                      tooltipPos={tooltipPos}
+                      testPaused={testPaused}
+                      clickedDroneId={clickedDroneId}
+                    />
+                  )}
+                </div>
+                <div className="sim-stats-pane">
+                  <h4>Simulation stats</h4>
+                  {testStats ? (
+                    <dl>
+                      <dt>Cumulative total</dt>
+                      <dd>{typeof testStats.cumulative_total_sum === "number" ? testStats.cumulative_total_sum.toFixed(2) : "0.00"}</dd>
+                      <dt>Cumulative per drone</dt>
+                      <dd>{typeof testStats.cumulative_total_mean === "number" ? testStats.cumulative_total_mean.toFixed(2) : "0.00"}</dd>
+                      <dt>Mean total (per step)</dt>
+                      <dd>{typeof testStats.mean_total_per_step === "number" ? testStats.mean_total_per_step.toFixed(2) : "0.00"}</dd>
+                      <dt>Mean per drone (per step)</dt>
+                      <dd>{typeof (testStats.sim_reward_mean ?? testStats.step_reward_mean) === "number" ? (testStats.sim_reward_mean ?? testStats.step_reward_mean).toFixed(2) : "0.00"}</dd>
+                      <dt>Current connectivity ratio</dt>
+                      <dd>{typeof testStats.current_connectivity_ratio === "number" ? testStats.current_connectivity_ratio.toFixed(2) : "0.00"}</dd>
+                      <dt>Avg connectivity ratio</dt>
+                      <dd>{typeof testStats.average_connectivity_ratio === "number" ? testStats.average_connectivity_ratio.toFixed(2) : "0.00"}</dd>
+                      <dt>Current num components</dt>
+                      <dd>{typeof testStats.num_components === "number" ? testStats.num_components : "0"}</dd>
+                      <dt>Avg num components</dt>
+                      <dd>{typeof testStats.average_num_components === "number" ? testStats.average_num_components.toFixed(2) : "0.00"}</dd>
+                      <dt>Avg distance per drone (m)</dt>
+                      <dd>{typeof testStats.average_distance_traveled_per_drone === "number" ? testStats.average_distance_traveled_per_drone.toFixed(1) : "0.0"}</dd>
+                    </dl>
+                  ) : (
+                    <p style={{ margin: 0, color: "#94a3b8" }}>Run a simulation to see stats.</p>
+                  )}
+                  {(hoveredDroneId || clickedDroneId) && lastState && (
+                    <div className="sim-stats-pane" style={{ marginTop: "12px" }}>
+                      <h4>Selected drone</h4>
+                      <dl>
+                        <dt>Drone</dt>
+                        <dd>{hoveredDroneId || clickedDroneId}</dd>
+                        <dt>Reward (step)</dt>
+                        <dd>{typeof lastState.rewards?.[hoveredDroneId || clickedDroneId] === "number" ? lastState.rewards[hoveredDroneId || clickedDroneId].toFixed(3) : "—"}</dd>
+                        <dt>Cumulative conn</dt>
+                        <dd>{typeof lastState.cumulative_connectivity?.[hoveredDroneId || clickedDroneId] === "number" ? lastState.cumulative_connectivity[hoveredDroneId || clickedDroneId].toFixed(2) : "—"}</dd>
+                        <dt>Cumulative coll</dt>
+                        <dd>{typeof lastState.cumulative_collision?.[hoveredDroneId || clickedDroneId] === "number" ? lastState.cumulative_collision[hoveredDroneId || clickedDroneId].toFixed(2) : "—"}</dd>
+                        <dt>Cumulative border</dt>
+                        <dd>{typeof lastState.cumulative_border?.[hoveredDroneId || clickedDroneId] === "number" ? lastState.cumulative_border[hoveredDroneId || clickedDroneId].toFixed(2) : "—"}</dd>
+                        <dt>Cumulative total</dt>
+                        <dd>{typeof lastState.cumulative_total?.[hoveredDroneId || clickedDroneId] === "number" ? lastState.cumulative_total[hoveredDroneId || clickedDroneId].toFixed(2) : "—"}</dd>
+                        <dt>Energy</dt>
+                        <dd>{((lastState.energy?.[hoveredDroneId || clickedDroneId] ?? 0) * 100).toFixed(1)}%</dd>
+                        <dt>Neighbors</dt>
+                        <dd>{lastState.neighbors?.[hoveredDroneId || clickedDroneId] ?? "—"}</dd>
+                        <dt>Component size</dt>
+                        <dd>{lastState.component_size?.[hoveredDroneId || clickedDroneId] ?? "—"}</dd>
+                      </dl>
+                    </div>
+                  )}
+                </div>
               </div>
             </div>
           </div>

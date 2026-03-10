@@ -777,6 +777,8 @@ class TrainingManager:
                 return {
                     "episodes_total": int(p.get("episodes_total", 0)),
                     "timesteps_total": int(p.get("timesteps_total", 0)),
+                    "best_iteration": int(p.get("best_iteration", 0)),
+                    "best_episode_reward_mean": float(p.get("best_episode_reward_mean", 0)),
                 }
         except Exception:
             pass
@@ -992,6 +994,31 @@ def import_model_route():
         with open(_WEIGHTS_PATH, "wb") as f:
             pickle.dump(weights, f)
         manager.invalidate_test_algo_cache()
+
+        # After import, push an updated train_status so the UI shows real stats
+        # (episodes/timesteps/iteration) instead of the zero placeholder.
+        if app.socketio is not None:
+            try:
+                p = _load_progress(manager) or {}
+            except Exception:
+                p = {}
+            # Use existing progress if available; otherwise synthesize an idle snapshot.
+            status = p.get("status", "paused")
+            if status == "training":
+                status = "paused"
+            emit_payload = {
+                "status": status,
+                "train_mode": p.get("train_mode", manager.get_train_mode()),
+                "episode_reward_mean": float(p.get("episode_reward_mean", 0.0)),
+                "timesteps_total": int(p.get("timesteps_total", 0) or 0),
+                "episodes_total": int(p.get("episodes_total", 0) or 0),
+                "iteration": int(p.get("iteration", 0) or 0),
+                "training_elapsed_seconds": 0,
+                "device": _device_display(p.get("device", "—"), manager),
+                "log_line": "[WORKER] Model imported. Ready to continue training.",
+            }
+            app.socketio.emit("train_status", emit_payload)
+
         return jsonify({
             "status": "ok",
             "message": "Model imported. You can continue training or run simulations.",
@@ -1173,13 +1200,15 @@ def run_test_route():
 
     # Inform clients about which training iteration this snapshot came from
     if app.socketio is not None:
-        app.socketio.emit(
-            "test_start",
-            {
-                "episodes_total": origin_stats.get("episodes_total", 0),
-                "timesteps_total": origin_stats.get("timesteps_total", 0),
-            },
-        )
+        test_start_payload = {
+            "episodes_total": origin_stats.get("episodes_total", 0),
+            "timesteps_total": origin_stats.get("timesteps_total", 0),
+        }
+        if use_best_weights:
+            test_start_payload["use_best_weights"] = True
+            test_start_payload["best_iteration"] = origin_stats.get("best_iteration", 0)
+            test_start_payload["best_episode_reward_mean"] = origin_stats.get("best_episode_reward_mean", 0)
+        app.socketio.emit("test_start", test_start_payload)
 
     return jsonify({"status": "test_started"})
 
@@ -1393,6 +1422,8 @@ def _run_test_simulation(
         avg_conn_count = 0
         reward_sum = 0.0
         reward_steps = 0
+        components_sum = 0
+        components_count = 0
 
         aborted = False
         for step in range(num_steps):
@@ -1419,9 +1450,10 @@ def _run_test_simulation(
                             arr = np.array([float(pos[0]), float(pos[1])], dtype=np.float32)
                             env.positions[aid] = arr
                             env.velocities[aid] = np.zeros(2, dtype=np.float32)
-                            for oid in env.agents:
-                                if oid != aid:
-                                    env.position_tables[oid][aid] = arr.copy()
+                            # Update only the dragged drone's own knowledge; other drones
+                            # must reacquire its position through connectivity.
+                            if aid in env.position_tables:
+                                env.position_tables[aid][aid] = arr.copy()
                 # Process any kills that came in while paused
                 with manager._test_kill_lock:
                     to_kill = list(manager._test_kill_requests)
@@ -1443,8 +1475,17 @@ def _run_test_simulation(
                     state["sim_reward_mean"] = round(reward_sum / reward_steps, 4)
                 cum = state.get("cumulative_total") or {}
                 if cum:
-                    state["cumulative_total_mean"] = round(
-                        sum(cum.get(aid, 0.0) for aid in env.agents) / max(1, len(env.agents)), 1
+                    cum_sum = sum(cum.get(aid, 0.0) for aid in env.agents)
+                    state["cumulative_total_sum"] = round(cum_sum, 2)
+                    state["cumulative_total_mean"] = round(cum_sum / max(1, len(env.agents)), 2)
+                    if reward_steps > 0:
+                        state["mean_total_per_step"] = round(cum_sum / reward_steps, 4)
+                if components_count > 0:
+                    state["average_num_components"] = round(components_sum / components_count, 2)
+                dist = state.get("distance_traveled") or {}
+                if dist:
+                    state["average_distance_traveled_per_drone"] = round(
+                        sum(dist.get(aid, 0.0) for aid in env.agents) / max(1, len(env.agents)), 1
                     )
                 if app.socketio is not None:
                     app.socketio.emit("test_state", state)
@@ -1487,8 +1528,19 @@ def _run_test_simulation(
                 state["sim_reward_mean"] = round(reward_sum / reward_steps, 4)
             cum = state.get("cumulative_total") or {}
             if cum:
-                state["cumulative_total_mean"] = round(
-                    sum(cum.get(aid, 0.0) for aid in env.agents) / max(1, len(env.agents)), 1
+                cum_sum = sum(cum.get(aid, 0.0) for aid in env.agents)
+                state["cumulative_total_sum"] = round(cum_sum, 2)
+                state["cumulative_total_mean"] = round(cum_sum / max(1, len(env.agents)), 2)
+                if reward_steps > 0:
+                    state["mean_total_per_step"] = round(cum_sum / reward_steps, 4)
+            components_sum += state.get("num_components", 0)
+            components_count += 1
+            if components_count > 0:
+                state["average_num_components"] = round(components_sum / components_count, 2)
+            dist = state.get("distance_traveled") or {}
+            if dist:
+                state["average_distance_traveled_per_drone"] = round(
+                    sum(dist.get(aid, 0.0) for aid in env.agents) / max(1, len(env.agents)), 1
                 )
 
             # Avg conn. ratio: average until first node death

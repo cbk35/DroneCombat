@@ -10,6 +10,7 @@ FIELD_SIZE = 500.0
 COMM_RANGE = 100.0
 MAX_SPEED = 20.0
 TIMESTEP_SEC = 1.0  # 1 step/sec; 0.25 caused 4x more steps → slow (policy inference overhead)
+MAX_ACCEL = 2.0     # m/s^2; with TIMESTEP_SEC=1.0 → max 2 m/s speed change per step
 BASE_LIFETIME_SEC = 600.0  # if drone never moves (10 minutes)
 # Quadratic energy: delta(s) = ENERGY_COEF_SQ*s^2 + ENERGY_COEF_LIN*s + 1 (seconds drained per step)
 # Target: hover=1, 10 m/s=1, 20 m/s=2 → 5–10 m/s more efficient than hover
@@ -17,8 +18,8 @@ ENERGY_COEF_SQ = 0.005   # s^2 term: 0.005*20^2 = 2, so with lin term we get del
 ENERGY_COEF_LIN = -0.05  # s term: -0.05*10 + 1 = 0.5, delta(10)=0.5+0.5=1
 # Collision / reward-related thresholds (meters)
 COLLISION_KILL_RADIUS = 2.0  # if drones pass within 2m of each other, both die
-COLLISION_DIST = COMM_RANGE * 0.8  # 80% of coverage; gradient proximity penalty from 80m down to 2m
-BORDER_MARGIN = FIELD_SIZE * 0.05  # 5% of edge; penalty zone from edges
+COLLISION_DIST = COMM_RANGE * 0.7  # 70% of coverage; gradient proximity penalty from 70m down to 2m
+BORDER_MARGIN = FIELD_SIZE * 0.10  # 10% of edge; penalty zone from edges
 # Flexible observation: max neighbor slots (overflow aggregated into last slot)
 MAX_NEIGHBORS_DEFAULT = 50
 
@@ -113,6 +114,7 @@ class DroneSwarmEnv(MultiAgentEnv):
         self._cumulative_collision: dict[str, float] = {}
         self._cumulative_border: dict[str, float] = {}
         self._cumulative_total: dict[str, float] = {}
+        self._distance_traveled: dict[str, float] = {}  # meters per drone (for viz stats)
 
     def reset(self, *, seed=None, options=None):
         super().reset(seed=seed, options=options)
@@ -147,6 +149,7 @@ class DroneSwarmEnv(MultiAgentEnv):
         self._cumulative_collision = {aid: 0.0 for aid in self.agents}
         self._cumulative_border = {aid: 0.0 for aid in self.agents}
         self._cumulative_total = {aid: 0.0 for aid in self.agents}
+        self._distance_traveled = {aid: 0.0 for aid in self.agents}
 
         obs = self._get_obs()
         return obs, {}
@@ -166,7 +169,7 @@ class DroneSwarmEnv(MultiAgentEnv):
             # Clamp to action space bounds (policy may output outside)
             speed_norm = np.clip(speed_norm, 0.0, 1.0)
             heading_norm = np.clip(heading_norm, -1.0, 1.0)
-            speed = min(speed_norm * self.max_speed, self.max_speed)
+            desired_speed = min(speed_norm * self.max_speed, self.max_speed)
 
             v = self.velocities.get(aid, np.zeros(2, dtype=np.float32))
             vnorm = float(np.linalg.norm(v))
@@ -182,8 +185,13 @@ class DroneSwarmEnv(MultiAgentEnv):
                 delta = np.clip(delta, -np.pi / 2, np.pi / 2)
                 new_heading = _normalize_angle(current_heading + delta)
 
-            vx = speed * np.cos(new_heading)
-            vy = speed * np.sin(new_heading)
+            # Acceleration limit: cap change in speed per step to MAX_ACCEL * TIMESTEP_SEC
+            max_delta_speed = MAX_ACCEL * TIMESTEP_SEC
+            delta_speed = np.clip(desired_speed - vnorm, -max_delta_speed, max_delta_speed)
+            new_speed = np.clip(vnorm + delta_speed, 0.0, self.max_speed)
+
+            vx = new_speed * np.cos(new_heading)
+            vy = new_speed * np.sin(new_heading)
             self.velocities[aid] = np.array([vx, vy], dtype=np.float32)
 
         # Move drones and update lifetimes (quadratic energy model)
@@ -203,6 +211,7 @@ class DroneSwarmEnv(MultiAgentEnv):
                 np.array([self.field_size, self.field_size], dtype=np.float32),
             )
             self.positions[aid] = new_pos
+            self._distance_traveled[aid] = self._distance_traveled.get(aid, 0.0) + _dist(old_pos, new_pos)
 
             speed = float(np.linalg.norm(self.velocities[aid]))
             lifetime_delta = ENERGY_COEF_SQ * (speed * speed) + ENERGY_COEF_LIN * speed + 1.0
@@ -429,12 +438,12 @@ class DroneSwarmEnv(MultiAgentEnv):
         return out
 
     COLLISION_DEATH_PENALTY = -100.0  # big penalty when drone dies due to collision
-    NEIGHBOR_BONUS_PER_NEIGHBOR = 0.6  # stepwise bonus per neighbor, capped at k; zero at k+2+
+    NEIGHBOR_BONUS_PER_NEIGHBOR = 0.8  # stepwise bonus per neighbor, capped at k; zero at k+3+
 
     def _compute_rewards(self) -> tuple[dict[str, float], dict[str, tuple[float, float, float]]]:
         """
         Reward shaping:
-        - Connectivity: neighborship bonus per neighbor, capped at k; zero when num_conn >= k+2.
+        - Connectivity: neighborship bonus per neighbor, capped at k; zero when num_conn >= k+3 (k+2 still gets capped bonus).
           Scaled by component ratio; isolation penalty (-0.4 when none, not scaled).
         - Collision and border penalties.
         """
@@ -473,18 +482,18 @@ class DroneSwarmEnv(MultiAgentEnv):
                     frac = (COLLISION_DIST - d) / (COLLISION_DIST - COLLISION_KILL_RADIUS)
                     collision_penalty -= 3.0 * frac
 
-            # Neighborship: only drones with at least one neighbor get a bonus; cap at k; zero at k+2+ or in collision zone
+            # Neighborship: only drones with at least one neighbor get a bonus; cap at k; zero at k+3+ or in collision zone (k+2 gets capped)
             norm_component_ratio = comp_sizes.get(aid, 0) / n_agents if n_agents > 0 else 0.0
-            if num_conn == 0 or any_in_collision_zone or num_conn >= k + 2:
+            if num_conn == 0 or any_in_collision_zone or num_conn >= k + 3:
                 neighborship_bonus = 0.0
             else:
                 neighborship_bonus = min(num_conn, k) * self.NEIGHBOR_BONUS_PER_NEIGHBOR * norm_component_ratio
             # Isolation: drones with no neighbors get penalty only (no connectivity bonus)
-            isolation_penalty = -0.6 if num_conn == 0 else 0.0
+            isolation_penalty = -0.8 if num_conn == 0 else 0.0
 
             border_penalty = 0.0
             if min_dist_to_border < BORDER_MARGIN:
-                border_penalty -= 15.0 * (BORDER_MARGIN - min_dist_to_border) / BORDER_MARGIN
+                border_penalty -= 12.0 * (BORDER_MARGIN - min_dist_to_border) / BORDER_MARGIN
             else:
                 # Reward per step when safely away from borders
                 # Was 0.08 - too weak vs -18 at edge (225:1 ratio). Policy got little positive signal.
@@ -607,4 +616,5 @@ class DroneSwarmEnv(MultiAgentEnv):
             "largest_component_size": largest_component_size,
             "current_connectivity_ratio": current_connectivity_ratio,
             "average_connectivity_ratio": avg_connectivity_ratio,
+            "distance_traveled": dict(self._distance_traveled),
         }

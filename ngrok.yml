@@ -6,11 +6,12 @@
 
 version: "2"
 tunnels:
-  web:
-    addr: 4000
-    proto: http
-    # domain: swarmcon.ngrok.io  # uncomment for reserved domain (paid)
+
   ssh:
     addr: 22
     proto: tcp
     # domain: tcp.ngrok.io  # TCP uses different domain format
+# In your ngrok config (ngrok.yml)
+  swarmcon:
+    addr: 127.0.0.1:4000   # not localhost:4000
+    proto: http

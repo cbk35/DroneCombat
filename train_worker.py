@@ -361,9 +361,9 @@ def _run_rllib(data_dir: str, num_agents: int, max_steps: int, progress_path: st
         "max_neighbors": 50,
         "reward_scale": 0.01,  # Scale rewards so returns ~[-50,1]; vf_clip_param must match
     }
-    # LR schedule: decay after ~200–300 iters to avoid post-peak collapse (timestep = agent steps)
-    # ~38k agent steps/iter → 2e6 ≈ 52 iters, 5e6 ≈ 130 iters, 1e7 ≈ 260 iters
-    lr_schedule = [[0, 1e-4], [2e6, 6e-5], [5e6, 3e-5], [1e7, 1.5e-5]]
+    # LR schedule: gentle decay to avoid post-peak collapse (timestep = agent steps)
+    # ~38k agent steps/iter → 4e6 ≈ 105 iters, 8e6 ≈ 210 iters, 1.2e7 ≈ 315 iters, 2e7 ≈ 525 iters
+    lr_schedule = [[0, 1e-4], [4e6, 8e-5], [8e6, 6e-5], [1.2e7, 4.5e-5], [2e7, 3e-5]]
     config = (
         PPOConfig()
         .environment(
@@ -374,7 +374,7 @@ def _run_rllib(data_dir: str, num_agents: int, max_steps: int, progress_path: st
         .framework("torch")
         .api_stack(enable_rl_module_and_learner=False, enable_env_runner_and_connector_v2=False)
         .training(
-            train_batch_size=6400 if use_gpu else 4800,
+            train_batch_size=12800 if use_gpu else 4800,
             lr=1e-4,
             lr_schedule=lr_schedule,
             entropy_coeff=0.01,
@@ -387,7 +387,7 @@ def _run_rllib(data_dir: str, num_agents: int, max_steps: int, progress_path: st
             policy_mapping_fn=lambda agent_id, *args, **kwargs: "shared_policy",
         )
     )
-    num_env_runners = 4
+    num_env_runners = 8
     try:
         config = config.env_runners(num_env_runners=num_env_runners)
     except Exception:
@@ -543,8 +543,7 @@ def _run_rllib(data_dir: str, num_agents: int, max_steps: int, progress_path: st
             print(f"[WORKER] Failed to save weights: {e}", flush=True)
             raise
 
-        if iteration % 5 == 0:
-            print(f"[WORKER] iter={iteration} ep={episodes} ts={timesteps} envs={num_env_runners} ep_return_mean={mean_reward:.2f}{loss_str}", flush=True)
+        print(f"[WORKER] iter={iteration} ep={episodes} ts={timesteps} envs={num_env_runners} ep_return_mean={mean_reward:.2f}{loss_str}", flush=True)
 
         if best_iteration > 0 and iterations_since_best >= AUTO_PAUSE_ITERS:
             progress["status"] = "paused"
