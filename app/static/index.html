@@ -1277,11 +1277,15 @@
                   <input
                     type="number"
                     disabled={testRunning}
-                    min={60}
+                    min={50}
                     max={4000}
                     step={100}
                     value={simBattery}
-                    onChange={(e) => setSimBattery(Math.max(60, Math.min(4000, Number(e.target.value) || 600)))}
+                    onChange={(e) => {
+                      let v = Math.max(50, Math.min(4000, Number(e.target.value) || 600));
+                      if (v !== 50) v = Math.round(v / 100) * 100;
+                      setSimBattery(v);
+                    }}
                     style={{ width: "68px", padding: "4px 8px", borderRadius: "6px", border: "1px solid #cbd5e1", fontSize: "0.85rem", opacity: testRunning ? 0.6 : 1, cursor: testRunning ? "not-allowed" : "text" }}
                   />
                 </label>
