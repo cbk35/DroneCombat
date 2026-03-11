@@ -393,7 +393,7 @@
           ctx.fill();
           // Draw drone ID in tiny font centered inside the dot
           const label = id.replace(/^drone_/, "") || id;
-          ctx.font = "12px system-ui, sans-serif";
+          ctx.font = "13px system-ui, sans-serif";
           ctx.textAlign = "center";
           ctx.textBaseline = "middle";
           ctx.fillStyle = "#fff";
@@ -489,6 +489,7 @@
         const [simSpeed, setSimSpeed] = useState(16);
         const [useBestWeights, setUseBestWeights] = useState(false);
         const [testPaused, setTestPaused] = useState(false);
+        const [simulationFinished, setSimulationFinished] = useState(false);
         const [draggingId, setDraggingId] = useState(null);
         const [hoveredDroneId, setHoveredDroneId] = useState(null);
         const [clickedDroneId, setClickedDroneId] = useState(null);
@@ -553,6 +554,20 @@
               setTrainStatus(nextStatus);
             }
 
+            const fmt = (n) => String(Math.floor(n)).padStart(2, "0");
+            const formatLogEntry = (s, line) => {
+              const ts = s >= 3600
+                ? `${Math.floor(s / 3600)}:${fmt((s % 3600) / 60)}:${fmt(s % 60)}`
+                : `${Math.floor(s / 60)}:${fmt(s % 60)}`;
+              return (line || "").replace(/^\[WORKER\]\s*/, `[${ts}] `);
+            };
+            if (Array.isArray(data.log_history) && data.log_history.length > 0) {
+              setTrainLog(data.log_history.map((e) => formatLogEntry(e.elapsed_seconds ?? 0, e.log_line)));
+              const last = data.log_history[data.log_history.length - 1];
+              lastIterRef.current = typeof data.iteration === "number" ? data.iteration : lastIterRef.current;
+              lastLogLineRef.current = last.log_line ?? lastLogLineRef.current;
+              return;
+            }
             const line = data.log_line;
             if (!line) return;
             const iterFromPayload = typeof data.iteration === "number" ? data.iteration : null;
@@ -567,11 +582,7 @@
             }
             lastLogLineRef.current = line;
             const s = data.training_elapsed_seconds ?? 0;
-            const fmt = (n) => String(Math.floor(n)).padStart(2, "0");
-            const ts = s >= 3600
-              ? `${Math.floor(s / 3600)}:${fmt((s % 3600) / 60)}:${fmt(s % 60)}`
-              : `${Math.floor(s / 60)}:${fmt(s % 60)}`;
-            const displayLine = line.replace(/^\[WORKER\]\s*/, `[${ts}] `);
+            const displayLine = formatLogEntry(s, line);
             setTrainLog((prev) => [...prev.slice(-99), displayLine]);
           });
 
@@ -639,28 +650,8 @@
             prevStateRef.current = null;
             setTestRunning(false);
             setTestPaused(false);
-            setSimStatus(aborted ? "Simulation stopped — ready for new run" : "Test finished");
-            // Refresh lastState with fresh positions so next Start doesn't reuse end-of-run positions (fixes drones starting at edge).
-            // Keep testStats so Simulation stats pane shows last run values until user resets.
-            try {
-              const res = await fetch("/test/create", {
-                method: "POST",
-                headers: { "Content-Type": "application/json" },
-                body: JSON.stringify({ num_agents: simDronesRef.current, base_lifetime_sec: simBatteryRef.current }),
-              });
-              if (res.ok) {
-                const data = await res.json();
-                const state = data.state;
-                setLastState(state);
-                setSimDrones(state.num_drones);
-                if (state.origin_episodes_total != null || state.origin_timesteps_total != null) {
-                  setTestOrigin({
-                    episodes_total: state.origin_episodes_total ?? 0,
-                    timesteps_total: state.origin_timesteps_total ?? 0,
-                  });
-                }
-              }
-            } catch (_) {}
+            setSimulationFinished(true);
+            setSimStatus(aborted ? "Simulation stopped — click Reset for new run" : "Test finished — click Reset for new run");
           });
 
           return () => {
@@ -988,9 +979,11 @@
             socketRef.current?.emit("test_abort");
             setTestRunning(false);
             setTestPaused(false);
+            setSimulationFinished(true);
             setSimStatus("Simulation stopped — click Reset for new placement");
             return;
           }
+          setSimulationFinished(false);
           trailRef.current = {};
           prevStateRef.current = null;
           setSimStatus("Creating new simulation...");
@@ -1294,6 +1287,8 @@
                 <button
                   className="btn-primary"
                   onClick={handleStartSimulation}
+                  disabled={simulationFinished}
+                  style={{ opacity: simulationFinished ? 0.6 : 1, cursor: simulationFinished ? "not-allowed" : "pointer" }}
                 >
                   {testRunning
                     ? (testPaused ? "▶ Continue Simulation" : "⏸ Pause Simulation")

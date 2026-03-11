@@ -36,6 +36,11 @@ _CONFIG_PATH = os.path.join(_PROJECT_ROOT, "train_config.json")
 _RECORD_FLAG_PATH = os.path.join(_PROJECT_ROOT, "record_episode.flag")
 _RECORD_TRACE_PATH = os.path.join(_PROJECT_ROOT, "recorded_episode.jsonl")
 
+# Server-side training log so new page/refresh can show history
+_training_log_history = []
+_training_log_last_iter = -1
+MAX_TRAINING_LOG_HISTORY = 100
+
 
 def _read_file_on_host(path: str, host: str, remote_root: str) -> str | None:
     """Read file contents; when host is set, read via ssh from remote_root."""
@@ -391,7 +396,8 @@ class TrainingManager:
             print("[TRAIN] start_training: already running")
             return
 
-        # Ensure any previous worker is dead before starting (prevents leak from old run)
+        # Ensure any previous worker is dead and previous poll thread has exited
+        # so only one run ever appends to _training_log_history (fixes duplicate "Starting" and interleaved iters).
         if self._train_proc is not None and self._train_proc.poll() is None:
             print("[TRAIN] Killing previous worker before fresh start", flush=True)
             self._train_proc.kill()
@@ -400,6 +406,13 @@ class TrainingManager:
             except subprocess.TimeoutExpired:
                 pass
             self._train_proc = None
+        self._train_running.clear()
+        if self._poll_thread is not None and self._poll_thread.is_alive():
+            self._poll_thread.join(timeout=15)
+        self._poll_thread = None
+        global _training_log_history, _training_log_last_iter
+        _training_log_history = []
+        _training_log_last_iter = -1
 
         train_mode = (mode or self.get_train_mode())
         if train_mode not in (TRAIN_MODE_EVOLUTIONARY, TRAIN_MODE_EVOLUTIONARY_SHARED, TRAIN_MODE_RLLIB):
@@ -505,6 +518,11 @@ class TrainingManager:
 
         self._train_running.set()
 
+        _training_log_history = [
+            {"elapsed_seconds": 0, "log_line": f"[WORKER] Starting {train_mode} training…"}
+        ]
+        _training_log_last_iter = 0
+
         if app.socketio is not None:
             app.socketio.emit(
                 "train_status",
@@ -518,6 +536,7 @@ class TrainingManager:
                     "training_elapsed_seconds": 0,
                     "device": "—",
                     "log_line": f"[WORKER] Starting {train_mode} training…",
+                    "log_history": list(_training_log_history),
                 },
             )
 
@@ -649,6 +668,14 @@ class TrainingManager:
                         else 0
                     )
                     if app.socketio is not None:
+                        global _training_log_history, _training_log_last_iter
+                        it = self._last_train_stats.get("iteration", 0)
+                        log_line = progress.get("log_line")
+                        if log_line and it != _training_log_last_iter:
+                            _training_log_history.append({"elapsed_seconds": elapsed, "log_line": log_line})
+                            _training_log_last_iter = it
+                            if len(_training_log_history) > MAX_TRAINING_LOG_HISTORY:
+                                _training_log_history.pop(0)
                         emit_data = {
                             "status": progress.get("status", "training"),
                             "train_mode": progress.get("train_mode", self.get_train_mode()),
@@ -658,9 +685,10 @@ class TrainingManager:
                             "iteration": self._last_train_stats["iteration"],
                             "training_elapsed_seconds": elapsed,
                             "device": _device_display(progress.get("device", "—"), self),
+                            "log_history": list(_training_log_history),
                         }
-                        if progress.get("log_line"):
-                            emit_data["log_line"] = progress["log_line"]
+                        if log_line:
+                            emit_data["log_line"] = log_line
                         app.socketio.emit("train_status", emit_data)
             except Exception as e:
                 print(f"[TRAIN] poll error: {e}")
@@ -692,6 +720,7 @@ class TrainingManager:
                     "training_elapsed_seconds": 0,
                     "device": "—",
                     "log_line": "Idle",
+                    "log_history": list(_training_log_history),
                 }
             else:
                 mean_r = 0.0
@@ -727,6 +756,7 @@ class TrainingManager:
                     "training_elapsed_seconds": elapsed,
                     "device": device,
                     "log_line": log_line,
+                    "log_history": list(_training_log_history),
                 }
             app.socketio.emit("train_status", emit_payload)
 
@@ -1016,12 +1046,20 @@ def import_model_route():
                 "training_elapsed_seconds": 0,
                 "device": _device_display(p.get("device", "—"), manager),
                 "log_line": "[WORKER] Model imported. Ready to continue training.",
+                "log_history": list(_training_log_history),
             }
             app.socketio.emit("train_status", emit_payload)
 
+        # Start training so the worker loads the imported weights and continues
+        if not (manager._train_running.is_set() and manager._train_proc is not None and manager._train_proc.poll() is None):
+            manager.start_training()
+            return jsonify({
+                "status": "ok",
+                "message": "Model imported. Training has been started and will continue from the loaded weights.",
+            })
         return jsonify({
             "status": "ok",
-            "message": "Model imported. You can continue training or run simulations.",
+            "message": "Model imported. Training already running.",
         })
     except pickle.UnpicklingError as e:
         return jsonify({"status": "error", "message": f"Invalid pickle file: {e!s}"}), 400
@@ -1628,6 +1666,7 @@ def on_connect():
                     "iteration": int(p.get("iteration", 0)),
                     "training_elapsed_seconds": elapsed,
                     "device": _device_display(p.get("device", "—"), manager),
+                    "log_history": list(_training_log_history),
                 }
                 if p.get("log_line"):
                     emit_data["log_line"] = p["log_line"]
@@ -1644,6 +1683,7 @@ def on_connect():
                         "training_elapsed_seconds": 0,
                         "device": _device_display(p.get("device", "—"), manager),
                         "log_line": "Idle",
+                        "log_history": list(_training_log_history),
                     }
                 else:
                     emit_data = {
@@ -1656,6 +1696,7 @@ def on_connect():
                         "training_elapsed_seconds": 0,
                         "device": _device_display(p.get("device", "—"), manager),
                         "log_line": "[WORKER] Training paused",
+                        "log_history": list(_training_log_history),
                     }
                 app.socketio.emit("train_status", emit_data)
     except Exception:

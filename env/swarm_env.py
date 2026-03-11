@@ -20,6 +20,8 @@ ENERGY_COEF_LIN = -0.05  # s term: -0.05*10 + 1 = 0.5, delta(10)=0.5+0.5=1
 COLLISION_KILL_RADIUS = 2.0  # if drones pass within 2m of each other, both die
 COLLISION_DIST = COMM_RANGE * 0.7  # 70% of coverage; gradient proximity penalty from 70m down to 2m
 BORDER_MARGIN = FIELD_SIZE * 0.10  # 10% of edge; penalty zone from edges
+# Connectivity bonus only when (nearly) stationary, to discourage drift
+NOT_MOVING_THRESHOLD = 0.01  # m/s; speed must be <= this to receive neighborship bonus
 # Flexible observation: max neighbor slots (overflow aggregated into last slot)
 MAX_NEIGHBORS_DEFAULT = 50
 
@@ -158,32 +160,28 @@ class DroneSwarmEnv(MultiAgentEnv):
         self._step_count += 1
 
         # Update velocities based on actions
-        # Movement model: max speed, 90° turn cap when moving, no reverse unless stopped
+        # Movement model: max speed, delta-heading per step, capped turn rate
         STOPPED_THRESHOLD = 0.01  # m/s below which drone is considered stopped
+        MAX_TURN_RAD = np.pi / 2  # max heading change per step (±90°)
         for aid, action in action_dict.items():
             speed_norm = float(action[0])
-            heading_norm = float(action[1])
+            delta_heading_norm = float(action[1])
             # Handle NaN/Inf from policy (avoids crazy jumps)
-            if not (np.isfinite(speed_norm) and np.isfinite(heading_norm)):
-                speed_norm, heading_norm = 0.0, 0.0
+            if not (np.isfinite(speed_norm) and np.isfinite(delta_heading_norm)):
+                speed_norm, delta_heading_norm = 0.0, 0.0
             # Clamp to action space bounds (policy may output outside)
             speed_norm = np.clip(speed_norm, 0.0, 1.0)
-            heading_norm = np.clip(heading_norm, -1.0, 1.0)
+            delta_heading_norm = np.clip(delta_heading_norm, -1.0, 1.0)
             desired_speed = min(speed_norm * self.max_speed, self.max_speed)
 
             v = self.velocities.get(aid, np.zeros(2, dtype=np.float32))
             vnorm = float(np.linalg.norm(v))
 
-            if vnorm <= STOPPED_THRESHOLD:
-                # Stopped: can move to any direction or stay still
-                new_heading = heading_norm * np.pi
-            else:
-                # Moving: direction change capped at 90° per step (cannot reverse)
-                current_heading = np.arctan2(v[1], v[0])
-                desired_heading = heading_norm * np.pi
-                delta = _normalize_angle(desired_heading - current_heading)
-                delta = np.clip(delta, -np.pi / 2, np.pi / 2)
-                new_heading = _normalize_angle(current_heading + delta)
+            # Current heading: if effectively stopped, default to 0 (east) and let delta control direction.
+            current_heading = np.arctan2(v[1], v[0]) if vnorm > STOPPED_THRESHOLD else 0.0
+            # Map normalized delta in [-1, 1] to [-MAX_TURN_RAD, +MAX_TURN_RAD]
+            delta = float(delta_heading_norm) * MAX_TURN_RAD
+            new_heading = _normalize_angle(current_heading + delta)
 
             # Acceleration limit: cap change in speed per step to MAX_ACCEL * TIMESTEP_SEC
             max_delta_speed = MAX_ACCEL * TIMESTEP_SEC
@@ -460,6 +458,8 @@ class DroneSwarmEnv(MultiAgentEnv):
                 continue
 
             pos = self.positions[aid]
+            vel = self.velocities.get(aid, np.zeros(2, dtype=np.float32))
+            speed = float(np.linalg.norm(vel))
             k = max(1, int(self.k_connectivity))
 
             num_conn = 0
@@ -480,11 +480,11 @@ class DroneSwarmEnv(MultiAgentEnv):
                 if d < COLLISION_DIST:
                     any_in_collision_zone = True
                     frac = (COLLISION_DIST - d) / (COLLISION_DIST - COLLISION_KILL_RADIUS)
-                    collision_penalty -= 3.0 * frac
+                    collision_penalty -= 3 * frac
 
-            # Neighborship: only drones with at least one neighbor get a bonus; cap at k; zero at k+3+ or in collision zone (k+2 gets capped)
+            # Neighborship: only when (nearly) stationary (speed <= NOT_MOVING_THRESHOLD) to discourage drift; cap at k; zero at k+3+ or in collision zone
             norm_component_ratio = comp_sizes.get(aid, 0) / n_agents if n_agents > 0 else 0.0
-            if num_conn == 0 or any_in_collision_zone or num_conn >= k + 3:
+            if num_conn == 0 or any_in_collision_zone or num_conn >= k + 3 or speed > NOT_MOVING_THRESHOLD:
                 neighborship_bonus = 0.0
             else:
                 neighborship_bonus = min(num_conn, k) * self.NEIGHBOR_BONUS_PER_NEIGHBOR * norm_component_ratio
@@ -493,11 +493,11 @@ class DroneSwarmEnv(MultiAgentEnv):
 
             border_penalty = 0.0
             if min_dist_to_border < BORDER_MARGIN:
-                border_penalty -= 12.0 * (BORDER_MARGIN - min_dist_to_border) / BORDER_MARGIN
+                border_penalty -= 18.0 * (BORDER_MARGIN - min_dist_to_border) / BORDER_MARGIN
             else:
                 # Reward per step when safely away from borders
                 # Was 0.08 - too weak vs -18 at edge (225:1 ratio). Policy got little positive signal.
-                border_penalty += 0.1
+                border_penalty += 0.2
 
             connectivity_bonus = neighborship_bonus + isolation_penalty
             total = connectivity_bonus + collision_penalty + border_penalty

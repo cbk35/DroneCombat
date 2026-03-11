@@ -361,9 +361,6 @@ def _run_rllib(data_dir: str, num_agents: int, max_steps: int, progress_path: st
         "max_neighbors": 50,
         "reward_scale": 0.01,  # Scale rewards so returns ~[-50,1]; vf_clip_param must match
     }
-    # LR schedule: gentle decay to avoid post-peak collapse (timestep = agent steps)
-    # ~38k agent steps/iter → 4e6 ≈ 105 iters, 8e6 ≈ 210 iters, 1.2e7 ≈ 315 iters, 2e7 ≈ 525 iters
-    lr_schedule = [[0, 1e-4], [4e6, 8e-5], [8e6, 6e-5], [1.2e7, 4.5e-5], [2e7, 3e-5]]
     config = (
         PPOConfig()
         .environment(
@@ -374,9 +371,8 @@ def _run_rllib(data_dir: str, num_agents: int, max_steps: int, progress_path: st
         .framework("torch")
         .api_stack(enable_rl_module_and_learner=False, enable_env_runner_and_connector_v2=False)
         .training(
-            train_batch_size=12800 if use_gpu else 4800,
-            lr=1e-4,
-            lr_schedule=lr_schedule,
+            train_batch_size=9600 if use_gpu else 4800,
+            lr=1e-4,  # flat learning rate; no decay schedule
             entropy_coeff=0.01,
             grad_clip=1.0,  # Was 0.5 - too tight, slowed policy updates
             vf_clip_param=5000.0,  # Must exceed max squared value error; returns ~-50 → (50)^2=2500
