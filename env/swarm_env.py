@@ -117,6 +117,7 @@ class DroneSwarmEnv(MultiAgentEnv):
         self._cumulative_border: dict[str, float] = {}
         self._cumulative_total: dict[str, float] = {}
         self._distance_traveled: dict[str, float] = {}  # meters per drone (for viz stats)
+        self._last_heading: dict[str, float] = {}  # last heading when moving; used when stopped so delta=0 means "continue facing"
 
     def reset(self, *, seed=None, options=None):
         super().reset(seed=seed, options=options)
@@ -152,6 +153,7 @@ class DroneSwarmEnv(MultiAgentEnv):
         self._cumulative_border = {aid: 0.0 for aid in self.agents}
         self._cumulative_total = {aid: 0.0 for aid in self.agents}
         self._distance_traveled = {aid: 0.0 for aid in self.agents}
+        self._last_heading = {aid: 0.0 for aid in self.agents}
 
         obs = self._get_obs()
         return obs, {}
@@ -177,8 +179,12 @@ class DroneSwarmEnv(MultiAgentEnv):
             v = self.velocities.get(aid, np.zeros(2, dtype=np.float32))
             vnorm = float(np.linalg.norm(v))
 
-            # Current heading: if effectively stopped, default to 0 (east) and let delta control direction.
-            current_heading = np.arctan2(v[1], v[0]) if vnorm > STOPPED_THRESHOLD else 0.0
+            # Current heading: when moving use velocity; when stopped use last known heading so delta=0 means "continue facing" not "go east"
+            if vnorm > STOPPED_THRESHOLD:
+                current_heading = float(np.arctan2(v[1], v[0]))
+                self._last_heading[aid] = current_heading
+            else:
+                current_heading = self._last_heading.get(aid, 0.0)
             # Map normalized delta in [-1, 1] to [-MAX_TURN_RAD, +MAX_TURN_RAD]
             delta = float(delta_heading_norm) * MAX_TURN_RAD
             new_heading = _normalize_angle(current_heading + delta)
@@ -191,6 +197,7 @@ class DroneSwarmEnv(MultiAgentEnv):
             vx = new_speed * np.cos(new_heading)
             vy = new_speed * np.sin(new_heading)
             self.velocities[aid] = np.array([vx, vy], dtype=np.float32)
+            self._last_heading[aid] = float(new_heading)
 
         # Move drones and update lifetimes (quadratic energy model)
         # delta(s) = ENERGY_COEF_SQ*s^2 + ENERGY_COEF_LIN*s + 1: hover=1, 10 m/s=1, 20 m/s=2; 5–10 m/s < 1
@@ -599,6 +606,7 @@ class DroneSwarmEnv(MultiAgentEnv):
 
         return {
             "positions": positions,
+            "velocities": {aid: self.velocities.get(aid, np.zeros(2, dtype=np.float32)).tolist() for aid in self.agents},
             "position_tables": position_tables,
             "energy": energy,
             "rewards": rewards,

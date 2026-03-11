@@ -275,6 +275,9 @@
         });
       }
 
+      // Global reference to currently clicked drone for highlighting on canvas
+      let currentClickedDroneId = null;
+
       function drawStateToCanvas(state, canvas, trail) {
         if (!canvas) return;
         const ctx = canvas.getContext("2d");
@@ -325,6 +328,7 @@
         ctx.restore();
 
         const energy = state.energy || {};
+        const velocities = state.velocities || {};
 
         // Draw trail marks (past positions as continuous lines, fading with age)
         if (trail && Object.keys(trail).length > 0) {
@@ -391,6 +395,42 @@
           ctx.beginPath();
           ctx.arc(x, y, 13, 0, Math.PI * 2);
           ctx.fill();
+          // Draw tiny heading arrow based on velocity
+          const v = velocities[id] || [0, 0];
+          const vx = v[0] || 0;
+          const vy = v[1] || 0;
+          const speed = Math.hypot(vx, vy);
+          if (speed > 1e-3) {
+            const heading = Math.atan2(vy, vx);
+            const arrowLen = 20;
+            const ax = x + Math.cos(heading) * arrowLen;
+            const ay = y - Math.sin(heading) * arrowLen; // canvas Y is inverted
+            ctx.strokeStyle = "#0f172a";
+            ctx.lineWidth = 2;
+            ctx.beginPath();
+            ctx.moveTo(x, y);
+            ctx.lineTo(ax, ay);
+            ctx.stroke();
+            // Arrowhead
+            const headLen = 5;
+            const left = heading + Math.PI * 0.75;
+            const right = heading - Math.PI * 0.75;
+            ctx.beginPath();
+            ctx.moveTo(ax, ay);
+            ctx.lineTo(ax + Math.cos(left) * headLen, ay - Math.sin(left) * headLen);
+            ctx.lineTo(ax + Math.cos(right) * headLen, ay - Math.sin(right) * headLen);
+            ctx.closePath();
+            ctx.fillStyle = "#0f172a";
+            ctx.fill();
+          }
+          // Highlight clicked drone with orange border
+          if (id === currentClickedDroneId) {
+            ctx.lineWidth = 3;
+            ctx.strokeStyle = "#f97316";
+            ctx.beginPath();
+            ctx.arc(x, y, 15.5, 0, Math.PI * 2);
+            ctx.stroke();
+          }
           // Draw drone ID in tiny font centered inside the dot
           const label = id.replace(/^drone_/, "") || id;
           ctx.font = "13px system-ui, sans-serif";
@@ -402,15 +442,8 @@
       }
 
       function PerceptionTooltip({ droneId, lastState, tooltipPos, testPaused, clickedDroneId }) {
-        const mapRef = useRef(null);
         const tooltipRef = useRef(null);
         const [style, setStyle] = useState({ left: tooltipPos.x + 14, top: tooltipPos.y + 14 });
-        const showMap = clickedDroneId === droneId;
-        useEffect(() => {
-          if (showMap && mapRef.current && lastState) {
-            drawPerceptionMapToCanvas(lastState, droneId, mapRef.current);
-          }
-        }, [showMap, droneId, lastState]);
         useLayoutEffect(() => {
           const el = tooltipRef.current;
           if (!el) return;
@@ -425,7 +458,7 @@
           if (left < 8) left = 8;
           if (top < 8) top = 8;
           setStyle({ left, top });
-        }, [tooltipPos.x, tooltipPos.y, showMap]);
+        }, [tooltipPos.x, tooltipPos.y]);
         return (
           <div
             ref={tooltipRef}
@@ -441,13 +474,6 @@
             Energy: {((lastState.energy?.[droneId] ?? 0) * 100).toFixed(1)}%
             <br />
             Neighbors: {lastState.neighbors?.[droneId] ?? "—"} · Component: {lastState.component_size?.[droneId] ?? "—"}
-            {showMap && (
-              <>
-                <br />
-                <span style={{ fontSize: "0.7rem", color: "#94a3b8" }}>Perception (blue=self, green=connected, orange=last known)</span>
-                <canvas ref={mapRef} width={180} height={180} style={{ display: "block", marginTop: "4px", borderRadius: "4px", border: "1px solid #cbd5e1" }} />
-              </>
-            )}
           </div>
         );
       }
@@ -500,6 +526,7 @@
         const lastLogLineRef = useRef("");
         const lastIterRef = useRef(-1);
         const trainEpisodesRef = useRef(0);
+        const selectedMapRef = useRef(null);
 
         useEffect(() => {
           if (trainState.status !== "training") return;
@@ -662,6 +689,14 @@
         useEffect(() => {
           lastStateRef.current = lastState;
         }, [lastState]);
+
+        useEffect(() => {
+          currentClickedDroneId = clickedDroneId;
+          const id = hoveredDroneId || clickedDroneId;
+          if (id && lastState && selectedMapRef.current) {
+            drawPerceptionMapToCanvas(lastState, id, selectedMapRef.current);
+          }
+        }, [hoveredDroneId, clickedDroneId, lastState]);
         simDronesRef.current = simDrones;
         simBatteryRef.current = simBattery;
 
@@ -1372,7 +1407,7 @@
                       <dd>{typeof testStats.cumulative_total_mean === "number" ? testStats.cumulative_total_mean.toFixed(2) : "0.00"}</dd>
                       <dt>Mean total (per step)</dt>
                       <dd>{typeof testStats.mean_total_per_step === "number" ? testStats.mean_total_per_step.toFixed(2) : "0.00"}</dd>
-                      <dt>Mean per drone (per step)</dt>
+                      <dt>Avg per drone (per step)</dt>
                       <dd>{typeof (testStats.sim_reward_mean ?? testStats.step_reward_mean) === "number" ? (testStats.sim_reward_mean ?? testStats.step_reward_mean).toFixed(2) : "0.00"}</dd>
                       <dt>Current connectivity ratio</dt>
                       <dd>{typeof testStats.current_connectivity_ratio === "number" ? testStats.current_connectivity_ratio.toFixed(2) : "0.00"}</dd>
@@ -1382,7 +1417,7 @@
                       <dd>{typeof testStats.num_components === "number" ? testStats.num_components : "0"}</dd>
                       <dt>Avg num components</dt>
                       <dd>{typeof testStats.average_num_components === "number" ? testStats.average_num_components.toFixed(2) : "0.00"}</dd>
-                      <dt>Avg distance per drone (m)</dt>
+                      <dt>Avg dist per drone (m)</dt>
                       <dd>{typeof testStats.average_distance_traveled_per_drone === "number" ? testStats.average_distance_traveled_per_drone.toFixed(1) : "0.0"}</dd>
                     </dl>
                   ) : (
@@ -1411,6 +1446,17 @@
                         <dt>Component size</dt>
                         <dd>{lastState.component_size?.[hoveredDroneId || clickedDroneId] ?? "—"}</dd>
                       </dl>
+                      <div style={{ marginTop: "8px" }}>
+                        <div style={{ fontSize: "0.75rem", color: "#64748b", marginBottom: "4px" }}>
+                          Perception (blue=self, green=connected, orange=last known)
+                        </div>
+                        <canvas
+                          ref={selectedMapRef}
+                          width={200}
+                          height={200}
+                          style={{ display: "block", borderRadius: "6px", border: "1px solid #cbd5e1" }}
+                        />
+                      </div>
                     </div>
                   )}
                 </div>
