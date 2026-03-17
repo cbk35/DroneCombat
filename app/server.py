@@ -804,11 +804,17 @@ class TrainingManager:
         try:
             p = _load_progress(self)
             if p:
+                episodes_total = int(p.get("episodes_total", 0))
+                timesteps_total = int(p.get("timesteps_total", 0))
+                best_episodes_total = int(p.get("best_episodes_total", episodes_total))
+                best_timesteps_total = int(p.get("best_timesteps_total", timesteps_total))
                 return {
-                    "episodes_total": int(p.get("episodes_total", 0)),
-                    "timesteps_total": int(p.get("timesteps_total", 0)),
+                    "episodes_total": episodes_total,
+                    "timesteps_total": timesteps_total,
                     "best_iteration": int(p.get("best_iteration", 0)),
                     "best_episode_reward_mean": float(p.get("best_episode_reward_mean", 0)),
+                    "best_episodes_total": best_episodes_total,
+                    "best_timesteps_total": best_timesteps_total,
                 }
         except Exception:
             pass
@@ -1238,9 +1244,15 @@ def run_test_route():
 
     # Inform clients about which training iteration this snapshot came from
     if app.socketio is not None:
+        if use_best_weights:
+            episodes_key = "best_episodes_total"
+            timesteps_key = "best_timesteps_total"
+        else:
+            episodes_key = "episodes_total"
+            timesteps_key = "timesteps_total"
         test_start_payload = {
-            "episodes_total": origin_stats.get("episodes_total", 0),
-            "timesteps_total": origin_stats.get("timesteps_total", 0),
+            "episodes_total": int(origin_stats.get(episodes_key, 0) or 0),
+            "timesteps_total": int(origin_stats.get(timesteps_key, 0) or 0),
         }
         if use_best_weights:
             test_start_payload["use_best_weights"] = True

@@ -430,9 +430,11 @@ def _run_rllib(data_dir: str, num_agents: int, max_steps: int, progress_path: st
     prev_rl_ts = 0
     best_mean_reward = float("-inf")
     best_iteration = 0
+    best_episodes = 0
+    best_timesteps = 0
     best_weights_path = os.path.join(data_dir, "train_weights_best.pkl")
     iterations_since_best = 0
-    AUTO_PAUSE_ITERS = 100  # auto-pause when mean return below best for this many iters (not cancel)
+    AUTO_PAUSE_ITERS = 50  # auto-pause when mean return below best for this many iters (not cancel)
 
     while True:
         if os.path.exists(stop_path):
@@ -499,6 +501,8 @@ def _run_rllib(data_dir: str, num_agents: int, max_steps: int, progress_path: st
         if mean_reward > best_mean_reward:
             best_mean_reward = mean_reward
             best_iteration = iteration
+            best_episodes = episodes
+            best_timesteps = timesteps
             iterations_since_best = 0
             try:
                 with open(best_weights_path, "wb") as f:
@@ -520,6 +524,8 @@ def _run_rllib(data_dir: str, num_agents: int, max_steps: int, progress_path: st
             "iteration": iteration,
             "best_episode_reward_mean": best_mean_reward,
             "best_iteration": best_iteration,
+            "best_episodes_total": best_episodes,
+            "best_timesteps_total": best_timesteps,
             "device": device_name,
             "log_line": log_line,
         }

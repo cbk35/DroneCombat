@@ -143,7 +143,7 @@
         background: #f8fafc;
         border: 1px solid rgba(203, 213, 219, 0.8);
         border-radius: 10px;
-        font-size: 0.85rem;
+        font-size: 0.8rem;
         color: #334155;
       }
       .sim-stats-pane h4 {
@@ -154,7 +154,7 @@
       .sim-stats-pane dl {
         margin: 0;
         display: grid;
-        gap: 4px 16px;
+        gap: 2px 12px;
         grid-template-columns: auto 1fr;
       }
       .sim-stats-pane dt {
@@ -431,9 +431,9 @@
             ctx.arc(x, y, 15.5, 0, Math.PI * 2);
             ctx.stroke();
           }
-          // Draw drone ID in tiny font centered inside the dot
+          // Draw drone ID centered inside the dot
           const label = id.replace(/^drone_/, "") || id;
-          ctx.font = "13px system-ui, sans-serif";
+          ctx.font = "15px system-ui, sans-serif";
           ctx.textAlign = "center";
           ctx.textBaseline = "middle";
           ctx.fillStyle = "#fff";
@@ -1427,42 +1427,45 @@
                   ) : (
                     <p style={{ margin: 0, color: "#94a3b8" }}>Run a simulation to see stats.</p>
                   )}
-                  {(hoveredDroneId || clickedDroneId) && lastState && (
-                    <div className="sim-stats-pane" style={{ marginTop: "12px" }}>
-                      <h4>Selected drone</h4>
-                      <dl>
-                        <dt>Drone</dt>
-                        <dd>{hoveredDroneId || clickedDroneId}</dd>
-                        <dt>Reward (step)</dt>
-                        <dd>{typeof lastState.rewards?.[hoveredDroneId || clickedDroneId] === "number" ? lastState.rewards[hoveredDroneId || clickedDroneId].toFixed(3) : "—"}</dd>
-                        <dt>Cumulative conn</dt>
-                        <dd>{typeof lastState.cumulative_connectivity?.[hoveredDroneId || clickedDroneId] === "number" ? lastState.cumulative_connectivity[hoveredDroneId || clickedDroneId].toFixed(2) : "—"}</dd>
-                        <dt>Cumulative coll</dt>
-                        <dd>{typeof lastState.cumulative_collision?.[hoveredDroneId || clickedDroneId] === "number" ? lastState.cumulative_collision[hoveredDroneId || clickedDroneId].toFixed(2) : "—"}</dd>
-                        <dt>Cumulative border</dt>
-                        <dd>{typeof lastState.cumulative_border?.[hoveredDroneId || clickedDroneId] === "number" ? lastState.cumulative_border[hoveredDroneId || clickedDroneId].toFixed(2) : "—"}</dd>
-                        <dt>Cumulative total</dt>
-                        <dd>{typeof lastState.cumulative_total?.[hoveredDroneId || clickedDroneId] === "number" ? lastState.cumulative_total[hoveredDroneId || clickedDroneId].toFixed(2) : "—"}</dd>
-                        <dt>Energy</dt>
-                        <dd>{((lastState.energy?.[hoveredDroneId || clickedDroneId] ?? 0) * 100).toFixed(1)}%</dd>
-                        <dt>Neighbors</dt>
-                        <dd>{lastState.neighbors?.[hoveredDroneId || clickedDroneId] ?? "—"}</dd>
-                        <dt>Component size</dt>
-                        <dd>{lastState.component_size?.[hoveredDroneId || clickedDroneId] ?? "—"}</dd>
-                      </dl>
-                      <div style={{ marginTop: "8px" }}>
-                        <div style={{ fontSize: "0.75rem", color: "#64748b", marginBottom: "4px" }}>
-                          Perception (blue=self, green=connected, orange=last known)
+                  <div className="sim-stats-pane" style={{ marginTop: "12px", minHeight: "260px" }}>
+                    {(hoveredDroneId || clickedDroneId) && lastState ? (
+                      <>
+                        <h4>Selected drone</h4>
+                        <dl>
+                          <dt>Drone</dt>
+                          <dd>{hoveredDroneId || clickedDroneId}</dd>
+                          <dt>Reward (step)</dt>
+                          <dd>{typeof lastState.rewards?.[hoveredDroneId || clickedDroneId] === "number" ? lastState.rewards[hoveredDroneId || clickedDroneId].toFixed(3) : "—"}</dd>
+                          <dt>Cumulative conn</dt>
+                          <dd>{typeof lastState.cumulative_connectivity?.[hoveredDroneId || clickedDroneId] === "number" ? lastState.cumulative_connectivity[hoveredDroneId || clickedDroneId].toFixed(2) : "—"}</dd>
+                          <dt>Cumulative coll</dt>
+                          <dd>{typeof lastState.cumulative_collision?.[hoveredDroneId || clickedDroneId] === "number" ? lastState.cumulative_collision[hoveredDroneId || clickedDroneId].toFixed(2) : "—"}</dd>
+                          <dt>Cumulative border</dt>
+                          <dd>{typeof lastState.cumulative_border?.[hoveredDroneId || clickedDroneId] === "number" ? lastState.cumulative_border[hoveredDroneId || clickedDroneId].toFixed(2) : "—"}</dd>
+                          <dt>Cumulative total</dt>
+                          <dd>{typeof lastState.cumulative_total?.[hoveredDroneId || clickedDroneId] === "number" ? lastState.cumulative_total[hoveredDroneId || clickedDroneId].toFixed(2) : "—"}</dd>
+                          <dt>Energy</dt>
+                          <dd>{((lastState.energy?.[hoveredDroneId || clickedDroneId] ?? 0) * 100).toFixed(1)}%</dd>
+                          <dt>Neighbors</dt>
+                          <dd>{lastState.neighbors?.[hoveredDroneId || clickedDroneId] ?? "—"}</dd>
+                          <dt>Component size</dt>
+                          <dd>{lastState.component_size?.[hoveredDroneId || clickedDroneId] ?? "—"}</dd>
+                        </dl>
+                        <div style={{ marginTop: "8px" }}>
+                          <canvas
+                            ref={selectedMapRef}
+                            width={160}
+                            height={160}
+                            style={{ display: "block", borderRadius: "6px", border: "1px solid #cbd5e1" }}
+                          />
                         </div>
-                        <canvas
-                          ref={selectedMapRef}
-                          width={200}
-                          height={200}
-                          style={{ display: "block", borderRadius: "6px", border: "1px solid #cbd5e1" }}
-                        />
-                      </div>
-                    </div>
-                  )}
+                      </>
+                    ) : (
+                      <p style={{ fontSize: "0.8rem", color: "#94a3b8", margin: 0 }}>
+                        Hover a drone to see its stats and perception map.
+                      </p>
+                    )}
+                  </div>
                 </div>
               </div>
             </div>

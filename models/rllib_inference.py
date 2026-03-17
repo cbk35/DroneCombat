@@ -15,7 +15,7 @@ from models.swarm_model import SwarmFlexModel
 _MIN_LOG_NN_OUTPUT = -5.0
 _MAX_LOG_NN_OUTPUT = 2.0
 # Inference: cap log_std to reduce "vibrating" in safe zone while keeping exploration
-_INFERENCE_LOG_STD_MAX = 0.15
+_INFERENCE_LOG_STD_MAX = 0.10
 
 
 def _squash_raw_to_bounds(raw: torch.Tensor, low: np.ndarray, high: np.ndarray) -> np.ndarray:
@@ -73,7 +73,7 @@ class StandaloneRLlibPolicy:
     def act(self, obs: dict) -> np.ndarray:
         """Return action [speed_norm, heading_norm] for single-agent obs.
         Samples from the policy distribution (exploration) with a flat
-        clamp on log_std at 0.15 (no state-dependent scaling in simulation)."""
+        clamp on log_std at 0.10 (no state-dependent scaling in simulation)."""
         with torch.no_grad():
             input_dict = {"obs": obs}
             logits, _ = self.model.forward(input_dict, [], None)
