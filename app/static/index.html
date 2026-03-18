@@ -3,192 +3,81 @@
   <head>
     <meta charset="UTF-8" />
     <link rel="icon" type="image/png" href="/static/favicon.png" />
-    <title>Drone Swarm Connectivity Demo</title>
+    <title>SwarmCon Dogfight</title>
     <style>
-      * {
-        box-sizing: border-box;
-      }
+      * { box-sizing: border-box; }
       body {
-        font-family: system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI",
-          sans-serif;
-        margin: 0;
-        padding: 0;
-        background: #f3f4f6;
-        color: #111827;
-        display: flex;
-        justify-content: center;
-        align-items: center;
+        font-family: system-ui, -apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif;
+        margin: 0; padding: 0;
+        background: #f1f5f9; color: #1e293b;
+        display: flex; justify-content: center; align-items: flex-start;
         min-height: 100vh;
       }
-      #root {
-        width: 100%;
-        max-width: 1540px;
-        padding: 8px;
-      }
-      .cards-row {
-        display: grid;
-        gap: 12px;
-        grid-template-columns: 1fr;
-      }
-      @media (min-width: 960px) {
-        .cards-row {
-          grid-template-columns: 1fr 1.6fr;
-        }
-      }
+      #root { width: 100%; max-width: 1560px; padding: 10px; }
+      .cards-row { display: grid; gap: 12px; grid-template-columns: 1fr; }
+      @media (min-width: 1000px) { .cards-row { grid-template-columns: 1fr 1.7fr; } }
       .card {
-        background: #ffffff;
-        border-radius: 10px;
-        box-shadow: 0 10px 30px rgba(15, 23, 42, 0.08);
-        padding: 18px 22px 22px;
-        border: 1px solid rgba(148, 163, 184, 0.4);
+        background: #ffffff; border-radius: 10px;
+        box-shadow: 0 4px 16px rgba(0,0,0,0.08);
+        padding: 18px 22px 22px; border: 1px solid #e2e8f0;
       }
-      .header {
-        display: flex;
-        justify-content: space-between;
-        align-items: baseline;
-        margin-bottom: 12px;
-      }
-      .title {
-        font-size: 1.1rem;
-        font-weight: 600;
-        letter-spacing: 0.02em;
-      }
-      .subtitle {
-        font-size: 0.8rem;
-        color: #6b7280;
-      }
-      .controls {
-        display: flex;
-        gap: 8px;
-        flex-wrap: wrap;
-        margin-bottom: 10px;
-      }
+      .header { display: flex; justify-content: space-between; align-items: baseline; margin-bottom: 10px; }
+      .title { font-size: 1.15rem; font-weight: 700; letter-spacing: 0.03em; color: #0f172a; }
+      .subtitle { font-size: 0.78rem; color: #64748b; }
+      .controls { display: flex; gap: 8px; flex-wrap: wrap; margin-bottom: 10px; align-items: center; }
       .controls button {
-        border-radius: 999px;
-        padding: 6px 14px;
-        border: none;
-        cursor: pointer;
-        font-size: 0.85rem;
-        font-weight: 500;
-        letter-spacing: 0.02em;
-        display: inline-flex;
-        align-items: center;
-        gap: 6px;
-        transition: background 0.15s ease, transform 0.1s ease,
-          box-shadow 0.15s ease;
+        border-radius: 999px; padding: 6px 14px; border: none; cursor: pointer;
+        font-size: 0.85rem; font-weight: 500; display: inline-flex; align-items: center; gap: 6px;
+        transition: background 0.15s, transform 0.1s;
       }
-      .controls button:active {
-        transform: translateY(1px);
-        box-shadow: none;
-      }
-      .btn-primary {
-        background: linear-gradient(135deg, #2563eb, #22c55e);
-        color: #fff;
-        box-shadow: 0 6px 16px rgba(37, 99, 235, 0.4);
-      }
-      .btn-outline {
-        background: #f1f5f9;
-        color: #374151;
-        border: 1px solid rgba(148, 163, 184, 0.9);
-      }
-      .btn-outline:hover {
-        background: #e2e8f0;
-      }
-      .btn-outline:disabled {
-        opacity: 0.6;
-        cursor: not-allowed;
-      }
-      .status-bar {
-        display: flex;
-        justify-content: space-between;
-        align-items: center;
-        font-size: 0.8rem;
-        color: #4b5563;
-        margin-bottom: 8px;
-      }
-      .status-bar-training {
-        min-height: 2.8em;
-        align-items: flex-start;
-      }
-      .pill {
-        border-radius: 999px;
-        padding: 2px 10px;
-        background: rgba(59, 130, 246, 0.1);
-        border: 1px solid rgba(37, 99, 235, 0.4);
-        color: #1d4ed8;
-        font-size: 0.75rem;
-      }
-      .sim-canvas-row {
-        display: flex;
-        flex-direction: row;
-        gap: 12px;
-        align-items: flex-start;
-        flex-wrap: wrap;
-      }
+      .controls button:active { transform: translateY(1px); }
+      .btn-blue { background: linear-gradient(135deg,#2563eb,#3b82f6); color:#fff; box-shadow:0 4px 12px rgba(37,99,235,0.25); }
+      .btn-red  { background: linear-gradient(135deg,#dc2626,#ef4444); color:#fff; box-shadow:0 4px 12px rgba(220,38,38,0.25); }
+      .btn-outline { background:#f8fafc; color:#475569; border:1px solid #cbd5e1; }
+      .btn-outline:hover { background:#e2e8f0; }
+      .btn-outline:disabled { opacity:0.5; cursor:not-allowed; }
+      .pill { border-radius:999px; padding:2px 10px; font-size:0.72rem; font-weight:600; }
+      .pill-blue { background:rgba(37,99,235,0.1); border:1px solid rgba(59,130,246,0.3); color:#2563eb; }
+      .pill-red  { background:rgba(220,38,38,0.1); border:1px solid rgba(248,113,113,0.3); color:#dc2626; }
+      .pill-ok   { background:rgba(22,163,74,0.1); border:1px solid rgba(34,197,94,0.3); color:#16a34a; }
+      .pill-idle { background:rgba(100,116,139,0.1); border:1px solid rgba(148,163,184,0.3); color:#64748b; }
+      .status-bar { display:flex; justify-content:space-between; font-size:0.78rem; color:#64748b; margin-bottom:8px; }
+      .sim-canvas-row { display:flex; gap:12px; align-items:flex-start; flex-wrap:wrap; }
       .canvas-wrapper {
-        position: relative;
-        border-radius: 10px;
-        overflow: hidden;
-        border: 1px solid rgba(209, 213, 219, 0.8);
-        background: #e8f0e8;
-        flex: 0 0 auto;
-        width: 100%;
-        max-width: 616px;
-        aspect-ratio: 1;
+        position:relative; border-radius:10px; overflow:hidden;
+        border:1px solid #e2e8f0; background:#f8fafc;
+        flex:0 0 auto; width:100%; max-width:640px; aspect-ratio:1;
       }
-      .sim-stats-pane {
-        flex: 1;
-        min-width: 200px;
-        padding: 10px 12px;
-        background: #f8fafc;
-        border: 1px solid rgba(203, 213, 219, 0.8);
-        border-radius: 10px;
-        font-size: 0.8rem;
-        color: #334155;
+      #sim-canvas { position:absolute; top:0; left:0; width:100%; height:100%; display:block; }
+      .stats-pane {
+        flex:1; min-width:220px; padding:12px 14px;
+        background:#f8fafc; border:1px solid #e2e8f0;
+        border-radius:10px; font-size:0.8rem; color:#334155;
       }
-      .sim-stats-pane h4 {
-        margin: 0 0 8px 0;
-        font-size: 0.9rem;
-        color: #1e293b;
-      }
-      .sim-stats-pane dl {
-        margin: 0;
-        display: grid;
-        gap: 2px 12px;
-        grid-template-columns: auto 1fr;
-      }
-      .sim-stats-pane dt {
-        margin: 0;
-        font-weight: 500;
-        color: #64748b;
-      }
-      .sim-stats-pane dd {
-        margin: 0;
-        text-align: right;
-        font-variant-numeric: tabular-nums;
-      }
-      #sim-canvas {
-        position: absolute;
-        top: 0;
-        left: 0;
-        width: 100%;
-        height: 100%;
-        display: block;
-      }
+      .stats-pane h4 { margin:0 0 8px; font-size:0.9rem; color:#0f172a; }
+      .stats-pane dl { margin:0; display:grid; gap:2px 12px; grid-template-columns:auto 1fr; }
+      .stats-pane dt { font-weight:500; color:#64748b; }
+      .stats-pane dd { margin:0; text-align:right; font-variant-numeric:tabular-nums; }
+      .team-row { display:flex; gap:16px; margin-bottom:6px; }
+      .team-box { flex:1; padding:8px 12px; border-radius:8px; text-align:center; }
+      .team-blue-bg { background:rgba(37,99,235,0.08); border:1px solid rgba(59,130,246,0.25); }
+      .team-red-bg  { background:rgba(220,38,38,0.08); border:1px solid rgba(248,113,113,0.25); }
+      .team-label { font-size:0.72rem; text-transform:uppercase; letter-spacing:0.1em; }
+      .team-score { font-size:1.6rem; font-weight:700; }
+      .team-alive { font-size:0.75rem; color:#64748b; }
       .drone-tooltip {
-        position: fixed;
-        left: 0;
-        top: 0;
-        padding: 6px 10px;
-        background: rgba(17, 24, 39, 0.95);
-        color: #f3f4f6;
-        font-size: 0.75rem;
-        border-radius: 6px;
-        white-space: nowrap;
-        pointer-events: none;
-        z-index: 100;
-        box-shadow: 0 4px 12px rgba(0,0,0,0.2);
+        position:fixed; padding:6px 10px; background:rgba(255,255,255,0.97); color:#1e293b;
+        font-size:0.72rem; border-radius:6px; white-space:nowrap;
+        pointer-events:none; z-index:100; box-shadow:0 4px 16px rgba(0,0,0,0.12);
+        border:1px solid #e2e8f0;
       }
+      label { font-size:0.82rem; color:#64748b; display:flex; align-items:center; gap:6px; }
+      input[type="number"], select {
+        background:#ffffff; color:#1e293b; border:1px solid #cbd5e1;
+        border-radius:6px; padding:4px 8px; font-size:0.82rem;
+      }
+      input[type="number"]:disabled, select:disabled { opacity:0.5; }
+      .perception-canvas { border-radius:8px; border:1px solid #e2e8f0; margin-top:8px; display:block; background:#f8fafc; }
     </style>
     <script src="https://cdn.socket.io/4.7.5/socket.io.min.js"></script>
     <script src="https://unpkg.com/react@18/umd/react.development.js"></script>
@@ -197,285 +86,344 @@
   </head>
   <body>
     <div id="root"></div>
-
     <script type="text/babel">
-      const { useEffect, useLayoutEffect, useRef, useState } = React;
+      const { useEffect, useRef, useState } = React;
+      const FIELD = 500.0;
 
-      const FIELD_SIZE = 500.0;
-      const COMM_RANGE = 100.0;  // coverage radius (meters)
-
-      function computeConnections(positions, energy, commRange) {
-        const conns = [];
-        const ids = Object.keys(positions || {});
-        for (let i = 0; i < ids.length; i++) {
-          for (let j = i + 1; j < ids.length; j++) {
-            const a = ids[i], b = ids[j];
-            if ((energy[a] ?? 1) <= 0 || (energy[b] ?? 1) <= 0) continue;
-            const pa = positions[a], pb = positions[b];
-            if (!pa || !pb) continue;
-            const dist = Math.sqrt((pa[0] - pb[0]) ** 2 + (pa[1] - pb[1]) ** 2);
-            if (dist <= commRange) conns.push({ a, b });
-          }
-        }
-        return conns;
+      function w2c(x, y, c) {
+        return [(x / FIELD) * c.width, c.height - (y / FIELD) * c.height];
+      }
+      function e2c(e, c) {
+        const r = c.getBoundingClientRect();
+        return [(e.clientX - r.left) * (c.width / r.width), (e.clientY - r.top) * (c.height / r.height)];
       }
 
-      function worldToCanvas(x, y, canvas) {
-        const sx = (x / FIELD_SIZE) * canvas.width;
-        const sy = canvas.height - (y / FIELD_SIZE) * canvas.height;
-        return [sx, sy];
-      }
+      /* ---- bullets / explosions visual queue ---- */
+      let visualEvents = [];
 
-      function eventToCanvasCoords(e, canvas) {
-        const rect = canvas.getBoundingClientRect();
-        const scaleX = canvas.width / rect.width;
-        const scaleY = canvas.height / rect.height;
-        const x = (e.clientX - rect.left) * scaleX;
-        const y = (e.clientY - rect.top) * scaleY;
-        return [x, y];
-      }
-
-      function worldToMiniMap(x, y, size) {
-        const sx = (x / FIELD_SIZE) * size;
-        const sy = size - (y / FIELD_SIZE) * size;
-        return [sx, sy];
-      }
-
-      function drawPerceptionMapToCanvas(state, droneId, canvas) {
+      function drawPerception(canvas, droneId, state) {
         if (!canvas || !state?.positions || !droneId) return;
         const ctx = canvas.getContext("2d");
-        const size = canvas.width;
-        ctx.clearRect(0, 0, size, size);
-        const selfPos = state.positions[droneId];
-        if (!selfPos) return;
-        const positionTables = state.position_tables || {};
-        const table = positionTables[droneId] || {};
-        const connections = state.connections || [];
-        const connSet = new Set();
-        connections.forEach((c) => {
-          if (c.a === droneId) connSet.add(c.b);
-          if (c.b === droneId) connSet.add(c.a);
+        const S = canvas.width;
+        ctx.fillStyle = "#f1f5f9";
+        ctx.fillRect(0, 0, S, S);
+
+        const myPos = state.positions[droneId];
+        if (!myPos) return;
+        const myTeam = state.teams?.[droneId] || "blue";
+        const camRange = 100;
+        const mapRange = camRange * 1.3;
+
+        const toC = (wx, wy) => {
+          const rx = (wx - myPos[0]) / mapRange;
+          const ry = (wy - myPos[1]) / mapRange;
+          return [S/2 + rx * S/2, S/2 - ry * S/2];
+        };
+
+        // camera range circle
+        const cr = (camRange / mapRange) * S/2;
+        ctx.beginPath(); ctx.arc(S/2, S/2, cr, 0, Math.PI*2);
+        ctx.fillStyle = "rgba(148,163,184,0.08)"; ctx.fill();
+        ctx.strokeStyle = "rgba(100,116,139,0.3)"; ctx.lineWidth = 1;
+        ctx.setLineDash([4,3]); ctx.stroke(); ctx.setLineDash([]);
+
+        // range label
+        ctx.font = "10px system-ui"; ctx.fillStyle = "#94a3b8";
+        ctx.textAlign = "center"; ctx.textBaseline = "bottom";
+        ctx.fillText("100m", S/2, S/2 - cr - 3);
+
+        // crosshair
+        ctx.strokeStyle = "rgba(148,163,184,0.2)"; ctx.lineWidth = 0.5;
+        ctx.beginPath(); ctx.moveTo(S/2,4); ctx.lineTo(S/2,S-4); ctx.stroke();
+        ctx.beginPath(); ctx.moveTo(4,S/2); ctx.lineTo(S-4,S/2); ctx.stroke();
+
+        // friendly drones
+        const positions = state.positions || {};
+        const teams = state.teams || {};
+        const alive = state.alive || {};
+        const is_master = state.is_master || {};
+
+        Object.entries(positions).forEach(([id, pos]) => {
+          if (id === droneId || !(alive[id] ?? true)) return;
+          if (teams[id] !== myTeam) return;
+          const [cx, cy] = toC(pos[0], pos[1]);
+          if (cx < -10 || cx > S+10 || cy < -10 || cy > S+10) return;
+          const col = myTeam === "blue" ? "#3b82f6" : "#ef4444";
+          ctx.fillStyle = col;
+          ctx.beginPath(); ctx.arc(cx, cy, 5, 0, Math.PI*2); ctx.fill();
+          if (is_master[id]) {
+            ctx.strokeStyle = "#d97706"; ctx.lineWidth = 2;
+            ctx.beginPath(); ctx.arc(cx, cy, 7, 0, Math.PI*2); ctx.stroke();
+          }
+          const lbl = id.replace(/^(blue|red)_/, "");
+          ctx.font = "bold 8px system-ui"; ctx.textAlign = "center"; ctx.textBaseline = "middle";
+          ctx.fillStyle = "#fff";
+          ctx.fillText(lbl, cx, cy);
         });
 
-        ctx.strokeStyle = "rgba(156, 163, 175, 0.5)";
-        ctx.strokeRect(0.5, 0.5, size - 1, size - 1);
-        const [sx, sy] = worldToMiniMap(selfPos[0], selfPos[1], size);
-        ctx.fillStyle = "#2563eb";
-        ctx.beginPath();
-        ctx.arc(sx, sy, 3, 0, Math.PI * 2);
-        ctx.fill();
-        // Draw only what this drone knows (from position_tables): green=connected, orange=disconnected
-        Object.entries(table).forEach(([oid, pos]) => {
-          if (oid === droneId || !pos || pos.length < 2) return;
-          const [ox, oy] = worldToMiniMap(pos[0], pos[1], size);
-          ctx.fillStyle = connSet.has(oid) ? "#22c55e" : "#f59e0b";
-          ctx.beginPath();
-          ctx.arc(ox, oy, 2, 0, Math.PI * 2);
-          ctx.fill();
+        // known enemies (from perception data)
+        const perc = state.perception?.[droneId];
+        const cameraVisible = new Set(perc?.camera_visible || []);
+        const knownEnemies = perc?.known_enemies || {};
+        Object.entries(knownEnemies).forEach(([eid, epos]) => {
+          const [cx, cy] = toC(epos[0], epos[1]);
+          if (cx < -10 || cx > S+10 || cy < -10 || cy > S+10) return;
+          const isLive = cameraVisible.has(eid);
+          const enemyTeam = teams[eid] || (myTeam === "blue" ? "red" : "blue");
+          const col = enemyTeam === "blue" ? "#2563eb" : "#dc2626";
+          ctx.globalAlpha = isLive ? 1.0 : 0.4;
+          ctx.fillStyle = col;
+          ctx.beginPath(); ctx.arc(cx, cy, 5, 0, Math.PI*2); ctx.fill();
+          if (is_master[eid]) {
+            ctx.strokeStyle = "#d97706"; ctx.lineWidth = 2;
+            ctx.beginPath(); ctx.arc(cx, cy, 7, 0, Math.PI*2); ctx.stroke();
+          }
+          const lbl = eid.replace(/^(blue|red)_/, "");
+          ctx.font = "bold 8px system-ui"; ctx.textAlign = "center"; ctx.textBaseline = "middle";
+          ctx.fillStyle = "#fff";
+          ctx.fillText(lbl, cx, cy);
+          ctx.globalAlpha = 1.0;
         });
+
+        // self (center)
+        const selfCol = myTeam === "blue" ? "#1d4ed8" : "#b91c1c";
+        ctx.fillStyle = selfCol;
+        ctx.beginPath(); ctx.arc(S/2, S/2, 7, 0, Math.PI*2); ctx.fill();
+        ctx.strokeStyle = "#0f172a"; ctx.lineWidth = 2;
+        ctx.beginPath(); ctx.arc(S/2, S/2, 7, 0, Math.PI*2); ctx.stroke();
+        if (is_master[droneId]) {
+          ctx.strokeStyle = "#d97706"; ctx.lineWidth = 2;
+          ctx.beginPath(); ctx.arc(S/2, S/2, 10, 0, Math.PI*2); ctx.stroke();
+        }
+
+        // legend
+        ctx.font = "9px system-ui"; ctx.textAlign = "left"; ctx.fillStyle = "#64748b";
+        ctx.fillText("● Live  ○ Stale", 6, S - 6);
       }
 
-      // Global reference to currently clicked drone for highlighting on canvas
-      let currentClickedDroneId = null;
-
-      function drawStateToCanvas(state, canvas, trail) {
-        if (!canvas) return;
+      function drawState(state, canvas, trail) {
+        if (!canvas || !state?.positions) return;
         const ctx = canvas.getContext("2d");
-        // Fill entire canvas with field background
-        ctx.fillStyle = "#e8f0e8";
-        ctx.fillRect(0, 0, canvas.width, canvas.height);
-        if (!state || !state.positions) return;
+        const W = canvas.width, H = canvas.height;
+        ctx.fillStyle = "#f8fafc";
+        ctx.fillRect(0, 0, W, H);
 
-        // Draw grid: major lines every 100m, with 5 minor lines (20m) inside each
-        ctx.save();
-        // Minor grid (20m)
-        ctx.strokeStyle = "rgba(209, 213, 219, 0.6)";
-        ctx.lineWidth = 0.5;
-        for (let m = 0; m <= FIELD_SIZE; m += 20) {
-          const [x0, y0] = worldToCanvas(m, 0, canvas);
-          const [x1, y1] = worldToCanvas(m, FIELD_SIZE, canvas);
-          ctx.beginPath();
-          ctx.moveTo(x0, y0);
-          ctx.lineTo(x1, y1);
-          ctx.stroke();
-
-          const [gx0, gy0] = worldToCanvas(0, m, canvas);
-          const [gx1, gy1] = worldToCanvas(FIELD_SIZE, m, canvas);
-          ctx.beginPath();
-          ctx.moveTo(gx0, gy0);
-          ctx.lineTo(gx1, gy1);
-          ctx.stroke();
+        // grid
+        ctx.strokeStyle = "rgba(148,163,184,0.25)"; ctx.lineWidth = 0.5;
+        for (let m = 0; m <= FIELD; m += 50) {
+          const [x0,y0] = w2c(m,0,canvas), [x1,y1] = w2c(m,FIELD,canvas);
+          ctx.beginPath(); ctx.moveTo(x0,y0); ctx.lineTo(x1,y1); ctx.stroke();
+          const [gx0,gy0] = w2c(0,m,canvas), [gx1,gy1] = w2c(FIELD,m,canvas);
+          ctx.beginPath(); ctx.moveTo(gx0,gy0); ctx.lineTo(gx1,gy1); ctx.stroke();
+        }
+        ctx.strokeStyle = "rgba(100,116,139,0.35)"; ctx.lineWidth = 1;
+        for (let m = 0; m <= FIELD; m += 100) {
+          const [x0,y0] = w2c(m,0,canvas), [x1,y1] = w2c(m,FIELD,canvas);
+          ctx.beginPath(); ctx.moveTo(x0,y0); ctx.lineTo(x1,y1); ctx.stroke();
+          const [gx0,gy0] = w2c(0,m,canvas), [gx1,gy1] = w2c(FIELD,m,canvas);
+          ctx.beginPath(); ctx.moveTo(gx0,gy0); ctx.lineTo(gx1,gy1); ctx.stroke();
         }
 
-        // Major grid (100m)
-        ctx.strokeStyle = "rgba(156, 163, 175, 0.9)";
-        ctx.lineWidth = 1;
-        for (let M = 0; M <= FIELD_SIZE; M += 100) {
-          const [x0, y0] = worldToCanvas(M, 0, canvas);
-          const [x1, y1] = worldToCanvas(M, FIELD_SIZE, canvas);
-          ctx.beginPath();
-          ctx.moveTo(x0, y0);
-          ctx.lineTo(x1, y1);
-          ctx.stroke();
+        const { positions, velocities = {}, energy = {}, teams = {}, is_master = {},
+                alive = {}, connections = [], events = [], ammo = {}, authorized = {},
+                drone_types = {} } = state;
 
-          const [gx0, gy0] = worldToCanvas(0, M, canvas);
-          const [gx1, gy1] = worldToCanvas(FIELD_SIZE, M, canvas);
-          ctx.beginPath();
-          ctx.moveTo(gx0, gy0);
-          ctx.lineTo(gx1, gy1);
-          ctx.stroke();
-        }
-        ctx.restore();
-
-        const energy = state.energy || {};
-        const velocities = state.velocities || {};
-
-        // Draw trail marks (past positions as continuous lines, fading with age)
-        if (trail && Object.keys(trail).length > 0) {
-          const TRAIL_MAX_AGE = 60;
-          Object.entries(trail).forEach(([id, points]) => {
-            if (points.length < 2) return;
-            const e = energy[id] ?? 1;
-            const baseColor = e <= 0 ? "#1f2937" : e < 0.1 ? "#ea580c" : "#2563eb";
-            const r = parseInt(baseColor.slice(1, 3), 16);
-            const g = parseInt(baseColor.slice(3, 5), 16);
-            const b = parseInt(baseColor.slice(5, 7), 16);
-            ctx.lineWidth = 2;
-            for (let i = 0; i < points.length - 1; i++) {
-              const alpha = Math.max(0, 1 - points[i].age / TRAIL_MAX_AGE) * 0.5;
-              ctx.strokeStyle = `rgba(${r},${g},${b},${alpha})`;
-              const [ax, ay] = worldToCanvas(points[i].x, points[i].y, canvas);
-              const [bx, by] = worldToCanvas(points[i + 1].x, points[i + 1].y, canvas);
-              ctx.beginPath();
-              ctx.moveTo(ax, ay);
-              ctx.lineTo(bx, by);
-              ctx.stroke();
+        // trails
+        if (trail && Object.keys(trail).length) {
+          const TMAX = 60;
+          Object.entries(trail).forEach(([id, pts]) => {
+            if (pts.length < 2) return;
+            const team = teams[id] || "blue";
+            const [cr,cg,cb] = team === "blue" ? [37,99,235] : [220,38,38];
+            ctx.lineWidth = 1.5;
+            for (let i = 0; i < pts.length - 1; i++) {
+              const alpha = Math.max(0, 1 - pts[i].age / TMAX) * 0.35;
+              ctx.strokeStyle = `rgba(${cr},${cg},${cb},${alpha})`;
+              const [ax,ay] = w2c(pts[i].x, pts[i].y, canvas);
+              const [bx,by] = w2c(pts[i+1].x, pts[i+1].y, canvas);
+              ctx.beginPath(); ctx.moveTo(ax,ay); ctx.lineTo(bx,by); ctx.stroke();
             }
           });
         }
 
-        // Draw transparent coverage disks (only for drones with energy > 0)
-        const radiusCanvas = (COMM_RANGE / FIELD_SIZE) * canvas.width;
-        Object.entries(state.positions).forEach(([id, pos]) => {
-          const e = energy[id] ?? 1;
-          if (e <= 0) return;  // no disk when depleted
-          const [x, y] = worldToCanvas(pos[0], pos[1], canvas);
-          ctx.beginPath();
-          ctx.arc(x, y, radiusCanvas, 0, Math.PI * 2);
-          ctx.fillStyle = "rgba(37, 99, 235, 0.12)";
-          ctx.fill();
-          ctx.strokeStyle = "rgba(37, 99, 235, 0.25)";
-          ctx.lineWidth = 1;
-          ctx.stroke();
+        // connections
+        (connections || []).forEach(c => {
+          const pa = positions[c.a], pb = positions[c.b];
+          if (!pa || !pb) return;
+          const [ax,ay] = w2c(pa[0],pa[1],canvas);
+          const [bx,by] = w2c(pb[0],pb[1],canvas);
+          const team = c.team || "blue";
+          ctx.strokeStyle = team === "blue" ? "rgba(37,99,235,0.3)" : "rgba(220,38,38,0.3)";
+          ctx.lineWidth = 2;
+          ctx.beginPath(); ctx.moveTo(ax,ay); ctx.lineTo(bx,by); ctx.stroke();
         });
 
-        // Draw connections (computed from positions so they update when dragging)
-        const connections = computeConnections(state.positions, energy, COMM_RANGE);
-        ctx.strokeStyle = "rgba(80, 100, 130, 0.95)";
-        ctx.lineWidth = 5;
-        connections.forEach((c) => {
-            const pa = state.positions[c.a];
-            const pb = state.positions[c.b];
-            if (!pa || !pb) return;
-            const [ax, ay] = worldToCanvas(pa[0], pa[1], canvas);
-            const [bx, by] = worldToCanvas(pb[0], pb[1], canvas);
-            ctx.beginPath();
-            ctx.moveTo(ax, ay);
-            ctx.lineTo(bx, by);
-            ctx.stroke();
-        });
-
-        // Draw drones (blue=ok, orange=low energy <10%, black=depleted)
-        Object.entries(state.positions).forEach(([id, pos]) => {
-          const [x, y] = worldToCanvas(pos[0], pos[1], canvas);
-          const e = energy[id] ?? 1;
-          if (e <= 0) ctx.fillStyle = "#1f2937";       // black when depleted
-          else if (e < 0.1) ctx.fillStyle = "#ea580c"; // orange when <10%
-          else ctx.fillStyle = "#2563eb";             // blue otherwise
-          ctx.beginPath();
-          ctx.arc(x, y, 13, 0, Math.PI * 2);
-          ctx.fill();
-          // Draw tiny heading arrow based on velocity
-          const v = velocities[id] || [0, 0];
-          const vx = v[0] || 0;
-          const vy = v[1] || 0;
-          const speed = Math.hypot(vx, vy);
-          if (speed > 1e-3) {
-            const heading = Math.atan2(vy, vx);
-            const arrowLen = 20;
-            const ax = x + Math.cos(heading) * arrowLen;
-            const ay = y - Math.sin(heading) * arrowLen; // canvas Y is inverted
-            ctx.strokeStyle = "#0f172a";
-            ctx.lineWidth = 2;
-            ctx.beginPath();
-            ctx.moveTo(x, y);
-            ctx.lineTo(ax, ay);
-            ctx.stroke();
-            // Arrowhead
-            const headLen = 5;
-            const left = heading + Math.PI * 0.75;
-            const right = heading - Math.PI * 0.75;
-            ctx.beginPath();
-            ctx.moveTo(ax, ay);
-            ctx.lineTo(ax + Math.cos(left) * headLen, ay - Math.sin(left) * headLen);
-            ctx.lineTo(ax + Math.cos(right) * headLen, ay - Math.sin(right) * headLen);
-            ctx.closePath();
-            ctx.fillStyle = "#0f172a";
-            ctx.fill();
+        // visual events (bullet projectiles + explosions)
+        const now = Date.now();
+        const BULLET_DUR = 280, KILL_DUR = 700;
+        visualEvents = visualEvents.filter(v => v.type === "bullet" ? now - v.t < BULLET_DUR : now - v.t < KILL_DUR);
+        visualEvents.forEach(v => {
+          if (v.type === "bullet") {
+            const prog = (now - v.t) / BULLET_DUR;
+            const tailP = Math.max(0, prog - 0.12);
+            const hx = v.sx + (v.tx - v.sx) * prog;
+            const hy = v.sy + (v.ty - v.sy) * prog;
+            const tlx = v.sx + (v.tx - v.sx) * tailP;
+            const tly = v.sy + (v.ty - v.sy) * tailP;
+            const [chx, chy] = w2c(hx, hy, canvas);
+            const [ctl, cty] = w2c(tlx, tly, canvas);
+            const alpha = 1 - prog * 0.4;
+            ctx.strokeStyle = `rgba(217,119,6,${alpha})`;
+            ctx.lineWidth = 2.5;
+            ctx.beginPath(); ctx.moveTo(ctl, cty); ctx.lineTo(chx, chy); ctx.stroke();
+            ctx.fillStyle = `rgba(245,158,11,${alpha})`;
+            ctx.beginPath(); ctx.arc(chx, chy, 2.5, 0, Math.PI*2); ctx.fill();
           }
-          // Highlight clicked drone with orange border
-          if (id === currentClickedDroneId) {
+          if (v.type === "kill") {
+            const age = (now - v.t) / KILL_DUR;
+            const [kx,ky] = w2c(v.wx, v.wy, canvas);
+            const r = 12 + age * 24;
+            ctx.strokeStyle = `rgba(234,88,12,${1-age})`;
             ctx.lineWidth = 3;
-            ctx.strokeStyle = "#f97316";
-            ctx.beginPath();
-            ctx.arc(x, y, 15.5, 0, Math.PI * 2);
-            ctx.stroke();
+            ctx.beginPath(); ctx.arc(kx,ky,r,0,Math.PI*2); ctx.stroke();
+            ctx.strokeStyle = `rgba(245,158,11,${0.7*(1-age)})`;
+            ctx.lineWidth = 2;
+            ctx.beginPath(); ctx.arc(kx,ky,r*0.6,0,Math.PI*2); ctx.stroke();
           }
-          // Draw drone ID centered inside the dot
-          const label = id.replace(/^drone_/, "") || id;
-          ctx.font = "15px system-ui, sans-serif";
-          ctx.textAlign = "center";
-          ctx.textBaseline = "middle";
-          ctx.fillStyle = "#fff";
-          ctx.fillText(label, x, y);
         });
-      }
 
-      function PerceptionTooltip({ droneId, lastState, tooltipPos, testPaused, clickedDroneId }) {
-        const tooltipRef = useRef(null);
-        const [style, setStyle] = useState({ left: tooltipPos.x + 14, top: tooltipPos.y + 14 });
-        useLayoutEffect(() => {
-          const el = tooltipRef.current;
-          if (!el) return;
-          const rect = el.getBoundingClientRect();
-          const pad = 14;
-          const vw = window.innerWidth;
-          const vh = window.innerHeight;
-          let left = tooltipPos.x + pad;
-          let top = tooltipPos.y + pad;
-          if (left + rect.width > vw - 8) left = tooltipPos.x - rect.width - pad;
-          if (top + rect.height > vh - 8) top = tooltipPos.y - rect.height - pad;
-          if (left < 8) left = 8;
-          if (top < 8) top = 8;
-          setStyle({ left, top });
-        }, [tooltipPos.x, tooltipPos.y]);
-        return (
-          <div
-            ref={tooltipRef}
-            className="drone-tooltip"
-            style={style}
-          >
-            {droneId}
-            <br />
-            Reward (step): {typeof lastState.rewards?.[droneId] === "number" ? lastState.rewards[droneId].toFixed(3) : "—"}
-            <br />
-            Cumulative: conn {typeof lastState.cumulative_connectivity?.[droneId] === "number" ? lastState.cumulative_connectivity[droneId].toFixed(2) : "—"} · coll {typeof lastState.cumulative_collision?.[droneId] === "number" ? lastState.cumulative_collision[droneId].toFixed(2) : "—"} · border {typeof lastState.cumulative_border?.[droneId] === "number" ? lastState.cumulative_border[droneId].toFixed(2) : "—"} · total {typeof lastState.cumulative_total?.[droneId] === "number" ? lastState.cumulative_total[droneId].toFixed(2) : "—"}
-            <br />
-            Energy: {((lastState.energy?.[droneId] ?? 0) * 100).toFixed(1)}%
-            <br />
-            Neighbors: {lastState.neighbors?.[droneId] ?? "—"} · Component: {lastState.component_size?.[droneId] ?? "—"}
-          </div>
-        );
+        // camera perception range disks (filled + stroked, like old comm range)
+        const camR = (100 / FIELD) * W;
+        Object.entries(positions).forEach(([id, pos]) => {
+          if (!(alive[id] ?? true)) return;
+          const [x,y] = w2c(pos[0],pos[1],canvas);
+          const team = teams[id] || "blue";
+          ctx.beginPath(); ctx.arc(x,y,camR,0,Math.PI*2);
+          ctx.fillStyle = team === "blue" ? "rgba(37,99,235,0.06)" : "rgba(220,38,38,0.06)";
+          ctx.fill();
+          ctx.strokeStyle = team === "blue" ? "rgba(37,99,235,0.15)" : "rgba(220,38,38,0.15)";
+          ctx.lineWidth = 1; ctx.stroke();
+        });
+
+        // drone type shapes: cargo=circle, armed=circle+crosshair, interceptor=diamond, armed_interceptor=diamond+crosshair
+        const R = 12;
+        Object.entries(positions).forEach(([id, pos]) => {
+          const [x,y] = w2c(pos[0],pos[1],canvas);
+          const team = teams[id] || "blue";
+          const isAlive = alive[id] ?? true;
+          const isMaster = is_master[id] ?? false;
+          const dtype = drone_types[id] || "armed";
+
+          if (!isAlive) {
+            ctx.fillStyle = "#cbd5e1";
+            ctx.beginPath(); ctx.arc(x,y,8,0,Math.PI*2); ctx.fill();
+            ctx.strokeStyle = "#94a3b8"; ctx.lineWidth = 1;
+            ctx.beginPath(); ctx.moveTo(x-6,y-6); ctx.lineTo(x+6,y+6); ctx.stroke();
+            ctx.beginPath(); ctx.moveTo(x+6,y-6); ctx.lineTo(x-6,y+6); ctx.stroke();
+            return;
+          }
+
+          const baseColor = team === "blue" ? "#3b82f6" : "#ef4444";
+          const darkColor = team === "blue" ? "#1d4ed8" : "#b91c1c";
+          const isDiamond = dtype === "interceptor" || dtype === "armed_interceptor";
+          const hasGun = dtype === "armed" || dtype === "armed_interceptor";
+
+          // master pulsing ring + glow
+          if (isMaster) {
+            const pulse = 0.5 + 0.5 * Math.sin(now / 300);
+            const ringR = 22 + pulse * 4;
+            ctx.strokeStyle = team === "blue" ? `rgba(37,99,235,${0.3+pulse*0.3})` : `rgba(220,38,38,${0.3+pulse*0.3})`;
+            ctx.lineWidth = 2;
+            ctx.beginPath(); ctx.arc(x,y,ringR,0,Math.PI*2); ctx.stroke();
+            const grad = ctx.createRadialGradient(x,y,8,x,y,32);
+            grad.addColorStop(0, team === "blue" ? "rgba(37,99,235,0.25)" : "rgba(220,38,38,0.25)");
+            grad.addColorStop(1, "transparent");
+            ctx.fillStyle = grad;
+            ctx.beginPath(); ctx.arc(x,y,32,0,Math.PI*2); ctx.fill();
+          }
+
+          // body shape
+          ctx.fillStyle = baseColor;
+          if (isDiamond) {
+            ctx.beginPath();
+            ctx.moveTo(x, y - R); ctx.lineTo(x + R, y); ctx.lineTo(x, y + R); ctx.lineTo(x - R, y);
+            ctx.closePath(); ctx.fill();
+            ctx.strokeStyle = isMaster ? "#fbbf24" : darkColor;
+            ctx.lineWidth = isMaster ? 3 : 2;
+            ctx.beginPath();
+            ctx.moveTo(x, y - R); ctx.lineTo(x + R, y); ctx.lineTo(x, y + R); ctx.lineTo(x - R, y);
+            ctx.closePath(); ctx.stroke();
+          } else {
+            ctx.beginPath(); ctx.arc(x,y,R,0,Math.PI*2); ctx.fill();
+            ctx.strokeStyle = isMaster ? "#fbbf24" : darkColor;
+            ctx.lineWidth = isMaster ? 3 : 2;
+            ctx.beginPath(); ctx.arc(x,y,R,0,Math.PI*2); ctx.stroke();
+          }
+
+          // gun crosshair ticks for armed types
+          if (hasGun) {
+            ctx.strokeStyle = "#fff"; ctx.lineWidth = 1.5;
+            const cr = isDiamond ? R + 3 : R + 2;
+            ctx.beginPath(); ctx.moveTo(x, y - cr); ctx.lineTo(x, y - cr - 4); ctx.stroke();
+            ctx.beginPath(); ctx.moveTo(x, y + cr); ctx.lineTo(x, y + cr + 4); ctx.stroke();
+            ctx.beginPath(); ctx.moveTo(x - cr, y); ctx.lineTo(x - cr - 4, y); ctx.stroke();
+            ctx.beginPath(); ctx.moveTo(x + cr, y); ctx.lineTo(x + cr + 4, y); ctx.stroke();
+          }
+
+          // label
+          const label = id.replace(/^(blue|red)_/, "");
+          if (isMaster) {
+            ctx.fillStyle = "#fbbf24";
+            const sr = 6, pts = 5;
+            ctx.beginPath();
+            for (let i = 0; i < pts * 2; i++) {
+              const a = -Math.PI/2 + (i * Math.PI / pts);
+              const r = i % 2 === 0 ? sr : sr * 0.4;
+              const sx = x + Math.cos(a) * r, sy = y + Math.sin(a) * r;
+              i === 0 ? ctx.moveTo(sx,sy) : ctx.lineTo(sx,sy);
+            }
+            ctx.closePath(); ctx.fill();
+            ctx.font = "bold 13px system-ui"; ctx.textAlign = "center"; ctx.textBaseline = "bottom";
+            ctx.fillStyle = "#fbbf24";
+            ctx.fillText("★"+label, x, y - 17);
+          } else {
+            ctx.font = "bold 14px system-ui"; ctx.textAlign = "center"; ctx.textBaseline = "middle";
+            ctx.fillStyle = "#fff";
+            ctx.fillText(label, x, y + (isDiamond ? 0 : 0));
+          }
+
+          // type abbreviation below
+          const typeAbbr = {cargo:"C", armed:"A", interceptor:"I", armed_interceptor:"AI"}[dtype] || "?";
+          ctx.font = "bold 8px system-ui"; ctx.textAlign = "center"; ctx.textBaseline = "top";
+          ctx.fillStyle = "#64748b";
+          ctx.fillText(typeAbbr, x, y + R + 5);
+
+          // heading arrow
+          const v = velocities[id] || [0,0];
+          const spd = Math.hypot(v[0]||0, v[1]||0);
+          if (spd > 0.5) {
+            const h = Math.atan2(v[1], v[0]);
+            const ax2 = x + Math.cos(h)*18, ay2 = y - Math.sin(h)*18;
+            ctx.strokeStyle = "#334155"; ctx.lineWidth = 1.5;
+            ctx.beginPath(); ctx.moveTo(x,y); ctx.lineTo(ax2,ay2); ctx.stroke();
+          }
+
+          // ammo bar (only for armed types)
+          if (hasGun) {
+            const ammoFrac = (ammo[id] ?? 30) / 30;
+            const barW = 16, barH = 3;
+            ctx.fillStyle = "rgba(0,0,0,0.15)";
+            ctx.fillRect(x - barW/2, y + R + 1, barW, barH);
+            ctx.fillStyle = ammoFrac > 0.3 ? "#16a34a" : "#d97706";
+            ctx.fillRect(x - barW/2, y + R + 1, barW * ammoFrac, barH);
+          }
+
+          // auth indicator
+          if (authorized[id]) {
+            ctx.fillStyle = "#16a34a";
+            ctx.beginPath(); ctx.arc(x + R - 2, y - R + 2, 3, 0, Math.PI*2); ctx.fill();
+          }
+        });
       }
 
       function App() {
@@ -485,987 +433,426 @@
         const prevStateRef = useRef(null);
         const lastStateRef = useRef(null);
         const socketRef = useRef(null);
-        const simSpeedRef = useRef(16);
-        const simDronesRef = useRef(8);
-        const simBatteryRef = useRef(600);
-        const [trainStatus, setTrainStatus] = useState("Idle");
-        const [simStatus, setSimStatus] = useState("Set params and click Create Simulation");
-        const [trainInfo, setTrainInfo] = useState(null);
-        const [trainState, setTrainState] = useState({
-          status: "idle",
-          train_mode: "evolutionary",
-          episode_reward_mean: 0,
-          timesteps_total: 0,
-          episodes_total: 0,
-          iteration: 0,
-          training_elapsed_seconds: 0,
-          device: "—",
-        });
-        const [trainMode, setTrainMode] = useState("evolutionary");
-        const [trainNumAgents, setTrainNumAgents] = useState(8);
-        const [trainMaxSteps, setTrainMaxSteps] = useState(300);
-        const [trainHost, setTrainHost] = useState(null);
-        const [testStats, setTestStats] = useState(null);
-        const [testOrigin, setTestOrigin] = useState(null);
-        const [lastState, setLastState] = useState(null);
-        const [testRunning, setTestRunning] = useState(false);
-        const [simSteps, setSimSteps] = useState(1000);
-        const [simDrones, setSimDrones] = useState(8);
-        const [simBattery, setSimBattery] = useState(600);
-        const [simSpeed, setSimSpeed] = useState(16);
-        const [useBestWeights, setUseBestWeights] = useState(false);
-        const [testPaused, setTestPaused] = useState(false);
-        const [simulationFinished, setSimulationFinished] = useState(false);
-        const [draggingId, setDraggingId] = useState(null);
-        const [hoveredDroneId, setHoveredDroneId] = useState(null);
-        const [clickedDroneId, setClickedDroneId] = useState(null);
-        const [tooltipPos, setTooltipPos] = useState({ x: 0, y: 0 });
         const [connected, setConnected] = useState(false);
-        const [trainingDotCount, setTrainingDotCount] = useState(0);
+        const [trainState, setTrainState] = useState({ status:"idle", iteration:0, episodes_total:0, timesteps_total:0, episode_reward_mean:0, training_elapsed_seconds:0, device:"—" });
         const [trainLog, setTrainLog] = useState([]);
-        const lastLogLineRef = useRef("");
-        const lastIterRef = useRef(-1);
-        const trainEpisodesRef = useRef(0);
-        const selectedMapRef = useRef(null);
+        const lastLogRef = useRef(""); const lastIterRef = useRef(-1);
+        const [dotCount, setDotCount] = useState(0);
+        const [testRunning, setTestRunning] = useState(false);
+        const [testPaused, setTestPaused] = useState(false);
+        const [simFinished, setSimFinished] = useState(false);
+        const [lastState, setLastState] = useState(null);
+        const [hoveredDrone, setHoveredDrone] = useState(null);
+        const [tooltipPos, setTooltipPos] = useState({x:0,y:0});
+        const perceptionCanvasRef = useRef(null);
+
+        // config
+        const [teamSize, setTeamSize] = useState(5);
+        const [maxSteps, setMaxSteps] = useState(500);
+        const defComp = {cargo:0, armed:5, interceptor:0, armed_interceptor:0};
+        const [blueComp, setBlueComp] = useState({...defComp});
+        const [redComp, setRedComp] = useState({...defComp});
+        const [simSteps, setSimSteps] = useState(1000);
+        const [simSpeed, setSimSpeed] = useState(8);
+        const simSpeedRef = useRef(8);
+        const [useBest, setUseBest] = useState(false);
+        const displayPosRef = useRef({});
+        const blueTotal = Object.values(blueComp).reduce((a,b)=>a+b,0);
+        const redTotal = Object.values(redComp).reduce((a,b)=>a+b,0);
 
         useEffect(() => {
           if (trainState.status !== "training") return;
-          const id = setInterval(() => {
-            setTrainingDotCount((c) => (c + 1) % 3);
-          }, 400);
+          const id = setInterval(() => setDotCount(c => (c+1)%3), 400);
           return () => clearInterval(id);
         }, [trainState.status]);
 
         useEffect(() => {
-          fetch("/train/config")
-            .then((r) => r.json())
-            .then((d) => {
-              setTrainMode(d.train_mode || "evolutionary");
-              if (typeof d.num_agents === "number") setTrainNumAgents(d.num_agents);
-              if (typeof d.max_steps === "number") setTrainMaxSteps(d.max_steps);
-              setTrainHost(d.train_host || null);
-            })
-            .catch(() => {});
+          fetch("/train/config").then(r=>r.json()).then(d => {
+            if (d.team_size) setTeamSize(d.team_size);
+            if (d.max_steps) setMaxSteps(d.max_steps);
+          }).catch(()=>{});
         }, []);
 
         useEffect(() => {
           const socket = io();
           socketRef.current = socket;
-
           socket.on("connect", () => setConnected(true));
           socket.on("disconnect", () => setConnected(false));
 
-          socket.on("train_status", (data) => {
-            setTrainInfo(data);
-            const ep = data.episodes_total ?? 0;
-            trainEpisodesRef.current = typeof ep === "number" ? ep : 0;
-            const nextStatus = data.status || "training";
+          socket.on("train_status", data => {
             setTrainState({
-              status: nextStatus,
-              train_mode: data.train_mode ?? "evolutionary",
-              episode_reward_mean: data.episode_reward_mean ?? 0,
-              timesteps_total: data.timesteps_total ?? 0,
-              episodes_total: data.episodes_total ?? 0,
+              status: data.status || "idle",
               iteration: data.iteration ?? 0,
+              episodes_total: data.episodes_total ?? 0,
+              timesteps_total: data.timesteps_total ?? 0,
+              episode_reward_mean: data.episode_reward_mean ?? 0,
               training_elapsed_seconds: data.training_elapsed_seconds ?? 0,
               device: data.device ?? "—",
             });
-
-            if (nextStatus === "training") {
-              setTrainStatus("Training…");
-            } else if (nextStatus === "paused") {
-              setTrainStatus("Training paused");
-            } else if (nextStatus === "canceled" || nextStatus === "idle") {
-              setTrainStatus("Idle");
-            } else {
-              setTrainStatus(nextStatus);
-            }
-
-            const fmt = (n) => String(Math.floor(n)).padStart(2, "0");
-            const formatLogEntry = (s, line) => {
-              const ts = s >= 3600
-                ? `${Math.floor(s / 3600)}:${fmt((s % 3600) / 60)}:${fmt(s % 60)}`
-                : `${Math.floor(s / 60)}:${fmt(s % 60)}`;
-              return (line || "").replace(/^\[WORKER\]\s*/, `[${ts}] `);
+            const fmt = n => String(Math.floor(n)).padStart(2,"0");
+            const fmtLog = (s, line) => {
+              const ts = s >= 3600 ? `${Math.floor(s/3600)}:${fmt((s%3600)/60)}:${fmt(s%60)}` : `${Math.floor(s/60)}:${fmt(s%60)}`;
+              return (line||"").replace(/^\[WORKER\]\s*/, `[${ts}] `);
             };
-            if (Array.isArray(data.log_history) && data.log_history.length > 0) {
-              setTrainLog(data.log_history.map((e) => formatLogEntry(e.elapsed_seconds ?? 0, e.log_line)));
-              const last = data.log_history[data.log_history.length - 1];
-              lastIterRef.current = typeof data.iteration === "number" ? data.iteration : lastIterRef.current;
-              lastLogLineRef.current = last.log_line ?? lastLogLineRef.current;
+            if (Array.isArray(data.log_history) && data.log_history.length) {
+              setTrainLog(data.log_history.map(e => fmtLog(e.elapsed_seconds??0, e.log_line)));
               return;
             }
             const line = data.log_line;
             if (!line) return;
-            const iterFromPayload = typeof data.iteration === "number" ? data.iteration : null;
-            const m = line.match(/^\[WORKER\]\s*iter=(\d+)/);
-            const iterFromLine = m ? parseInt(m[1], 10) : null;
-            const iter = iterFromPayload ?? iterFromLine;
-            if (iter != null) {
-              if (iter <= lastIterRef.current) return;
-              lastIterRef.current = iter;
-            } else if (line === lastLogLineRef.current) {
-              return;
-            }
-            lastLogLineRef.current = line;
-            const s = data.training_elapsed_seconds ?? 0;
-            const displayLine = formatLogEntry(s, line);
-            setTrainLog((prev) => [...prev.slice(-99), displayLine]);
+            const it = typeof data.iteration === "number" ? data.iteration : null;
+            if (it != null && it <= lastIterRef.current) return;
+            if (it != null) lastIterRef.current = it;
+            lastLogRef.current = line;
+            setTrainLog(prev => [...prev.slice(-99), fmtLog(data.training_elapsed_seconds??0, line)]);
           });
 
-          socket.on("test_state", (state) => {
+          socket.on("test_state", state => {
             setTestRunning(true);
-            // Add previous positions to trail (fading marks)
             const trail = trailRef.current;
             const prev = prevStateRef.current;
-            const TRAIL_MAX = 60;
-            if (prev && prev.positions) {
-              Object.entries(prev.positions).forEach(([id, pos]) => {
+            if (prev?.positions) {
+              Object.entries(prev.positions).forEach(([id,pos]) => {
                 if (!trail[id]) trail[id] = [];
-                trail[id].unshift({ x: pos[0], y: pos[1], age: 0 });
-                trail[id] = trail[id].slice(0, TRAIL_MAX).map((p, i) => (i === 0 ? p : { ...p, age: p.age + 1 })).filter((p) => p.age <= TRAIL_MAX);
+                trail[id].unshift({x:pos[0],y:pos[1],age:0});
+                trail[id] = trail[id].slice(0,60).map((p,i)=>i===0?p:{...p,age:p.age+1}).filter(p=>p.age<=60);
               });
             }
+            const evNow = Date.now();
+            const pos = state.positions || {};
+            (state.events || []).forEach(ev => {
+              if (ev.type === "fire") {
+                const fp = pos[ev.from], tp = pos[ev.to];
+                if (fp && tp) visualEvents.push({ type:"bullet", sx:fp[0], sy:fp[1], tx:tp[0], ty:tp[1], t:evNow });
+              }
+              if (ev.type === "kill") {
+                const vp = pos[ev.victim];
+                if (vp) visualEvents.push({ type:"kill", wx:vp[0], wy:vp[1], t:evNow });
+              }
+            });
             prevStateRef.current = state;
-
             setLastState(state);
-            setTestStats({
-              num_drones: state.num_drones,
-              num_active_drones: state.num_active_drones,
-              num_components: state.num_components,
-              largest_component_size: state.largest_component_size,
-              current_connectivity_ratio: state.current_connectivity_ratio,
-              average_connectivity_ratio: state.average_connectivity_ratio,
-              step: state.step,
-              step_reward_mean: state.step_reward_mean,
-              sim_reward_mean: state.sim_reward_mean,
-              cumulative_total_mean: state.cumulative_total_mean,
-              cumulative_total_sum: state.cumulative_total_sum,
-              mean_total_per_step: state.mean_total_per_step,
-              average_num_components: state.average_num_components,
-              average_distance_traveled_per_drone: state.average_distance_traveled_per_drone,
-            });
-            // Also pick up origin training stats if present
-            if (
-              typeof state.origin_episodes_total === "number" ||
-              typeof state.origin_timesteps_total === "number"
-            ) {
-              setTestOrigin({
-                episodes_total: state.origin_episodes_total ?? 0,
-                timesteps_total: state.origin_timesteps_total ?? 0,
-              });
-            }
-            setSimStatus(`Test step ${state.step}`);
-            drawStateToCanvas(state, canvasRef.current, trailRef.current);
           });
-
-          socket.on("test_start", (meta) => {
-            trailRef.current = {};
-            prevStateRef.current = null;
-            setTestOrigin({
-              episodes_total: meta.episodes_total ?? 0,
-              timesteps_total: meta.timesteps_total ?? 0,
-              use_best_weights: meta.use_best_weights ?? false,
-              best_iteration: meta.best_iteration ?? null,
-              best_episode_reward_mean: meta.best_episode_reward_mean ?? null,
-            });
-          });
-
-          socket.on("test_done", async (data) => {
-            const aborted = data?.aborted;
-            trailRef.current = {};
-            prevStateRef.current = null;
-            setTestRunning(false);
-            setTestPaused(false);
-            setSimulationFinished(true);
-            setSimStatus(aborted ? "Simulation stopped — click Reset for new run" : "Test finished — click Reset for new run");
-          });
-
-          return () => {
-            socket.disconnect();
-          };
+          socket.on("test_start", () => { trailRef.current={}; prevStateRef.current=null; visualEvents=[]; displayPosRef.current={}; });
+          socket.on("test_done", () => { trailRef.current={}; prevStateRef.current=null; setTestRunning(false); setTestPaused(false); setSimFinished(true); });
+          return () => socket.disconnect();
         }, []);
 
-        useEffect(() => {
-          lastStateRef.current = lastState;
-        }, [lastState]);
+        useEffect(() => { lastStateRef.current = lastState; }, [lastState]);
 
         useEffect(() => {
-          currentClickedDroneId = clickedDroneId;
-          const id = hoveredDroneId || clickedDroneId;
-          if (id && lastState && selectedMapRef.current) {
-            drawPerceptionMapToCanvas(lastState, id, selectedMapRef.current);
+          if (hoveredDrone && lastState) {
+            drawPerception(perceptionCanvasRef.current, hoveredDrone, lastState);
           }
-        }, [hoveredDroneId, clickedDroneId, lastState]);
-        simDronesRef.current = simDrones;
-        simBatteryRef.current = simBattery;
+        }, [hoveredDrone, lastState]);
 
-        // Emit speed periodically when sim is running so server always has latest (real-time)
         simSpeedRef.current = simSpeed;
         useEffect(() => {
           if (!testRunning) return;
-          const emitSpeed = () => {
-            if (socketRef.current?.connected) {
-              socketRef.current.emit("test_set_speed", { speed: simSpeedRef.current });
-            }
-          };
-          emitSpeed(); // emit immediately
-          const id = setInterval(emitSpeed, 50);
+          const emit = () => socketRef.current?.connected && socketRef.current.emit("test_set_speed",{speed:simSpeedRef.current});
+          emit();
+          const id = setInterval(emit, 100);
           return () => clearInterval(id);
         }, [testRunning]);
 
-        // Responsive canvas: keep it square, max ~640px, adapt to wrapper width
-        // Use 2x–3x internal resolution for sharper rendering (display size unchanged)
+        useEffect(() => {
+          if (!testRunning) return;
+          let raf;
+          const loop = () => {
+            const state = lastStateRef.current;
+            if (state?.positions) {
+              const dp = displayPosRef.current;
+              const lerpF = 0.18;
+              Object.entries(state.positions).forEach(([id, p]) => {
+                if (dp[id]) {
+                  dp[id] = [dp[id][0] + (p[0] - dp[id][0]) * lerpF, dp[id][1] + (p[1] - dp[id][1]) * lerpF];
+                } else {
+                  dp[id] = [p[0], p[1]];
+                }
+              });
+              drawState({ ...state, positions: { ...dp } }, canvasRef.current, trailRef.current);
+            }
+            raf = requestAnimationFrame(loop);
+          };
+          raf = requestAnimationFrame(loop);
+          return () => cancelAnimationFrame(raf);
+        }, [testRunning]);
+
         useEffect(() => {
           const resize = () => {
-            const canvas = canvasRef.current;
-            const wrapper = wrapperRef.current;
-            if (!canvas || !wrapper) return;
-            const displaySize = Math.min(wrapper.clientWidth, 616);
-            const scale = Math.min(3, Math.max(2, window.devicePixelRatio || 1));
-            canvas.width = displaySize * scale;
-            canvas.height = displaySize * scale;
-            canvas.style.width = displaySize + "px";
-            canvas.style.height = displaySize + "px";
-            // Redraw last known state if any
-            if (lastState) {
-              drawStateToCanvas(lastState, canvas, trailRef.current);
-            }
+            const c = canvasRef.current, w = wrapperRef.current;
+            if (!c || !w) return;
+            const sz = Math.min(w.clientWidth, 640);
+            const sc = Math.min(3, Math.max(2, devicePixelRatio||1));
+            c.width = sz*sc; c.height = sz*sc;
+            c.style.width = sz+"px"; c.style.height = sz+"px";
+            if (lastState) drawState(lastState, c, trailRef.current);
           };
           resize();
           window.addEventListener("resize", resize);
           return () => window.removeEventListener("resize", resize);
         }, [lastState]);
 
-        // Simple mouse drag to move drones when test not running
         useEffect(() => {
-          const canvas = canvasRef.current;
-          if (!canvas) return;
-
-          const dragRef = { isDragging: false, draggingId: null };
-
-          const handleMouseDown = (e) => {
+          const c = canvasRef.current;
+          if (!c) return;
+          const onMove = e => {
+            if (!testRunning) { setHoveredDrone(null); return; }
             const state = lastStateRef.current;
-            if (e.button === 2) return; // right-click handled by contextmenu
-            if (!state || !state.positions) return;
-            const [x, y] = eventToCanvasCoords(e, canvas);
-
-            // Find nearest drone within radius
-            let nearestId = null;
-            let minDist = 9999;
-            Object.entries(state.positions).forEach(([id, pos]) => {
-              const [cx, cy] = worldToCanvas(pos[0], pos[1], canvas);
-              const d = Math.sqrt((x - cx) ** 2 + (y - cy) ** 2);
-              if (d < 16 && d < minDist) {
-                minDist = d;
-                nearestId = id;
-              }
+            if (!state?.positions) return;
+            const [x,y] = e2c(e,c);
+            let near = null, best = 20;
+            Object.entries(state.positions).forEach(([id,pos]) => {
+              const [cx,cy] = w2c(pos[0],pos[1],c);
+              const d = Math.hypot(x-cx,y-cy);
+              if (d<best) { best=d; near=id; }
             });
-
-            if (testPaused) {
-              setClickedDroneId(nearestId ? ((prev) => (prev === nearestId ? null : nearestId)) : null);
-              if (nearestId) setTooltipPos({ x: e.clientX, y: e.clientY });
-            }
-            if (testRunning && !testPaused) return;
-            if (nearestId) {
-              dragRef.isDragging = true;
-              dragRef.draggingId = nearestId;
-              setDraggingId(nearestId);
-            }
+            setHoveredDrone(near);
+            setTooltipPos({x:e.clientX, y:e.clientY});
           };
-
-          const handleMouseMove = (e) => {
-            const [x, y] = eventToCanvasCoords(e, canvas);
-            if (!dragRef.isDragging || !dragRef.draggingId) {
-              if (testRunning) {
-                const state = lastStateRef.current;
-                if (state?.positions) {
-                  let nearestId = null;
-                  let minDist = 9999;
-                  Object.entries(state.positions).forEach(([id, pos]) => {
-                    const [cx, cy] = worldToCanvas(pos[0], pos[1], canvas);
-                    const d = Math.sqrt((x - cx) ** 2 + (y - cy) ** 2);
-                    if (d < 16 && d < minDist) {
-                      minDist = d;
-                      nearestId = id;
-                    }
-                  });
-                  setHoveredDroneId(nearestId);
-                  setTooltipPos({ x: e.clientX, y: e.clientY });
-                } else {
-                  setHoveredDroneId(null);
-                }
-              } else {
-                setHoveredDroneId(null);
-              }
-              return;
-            }
-
-            // Convert canvas coords back to world
-            const wx = (x / canvas.width) * FIELD_SIZE;
-            const wy = ((canvas.height - y) / canvas.height) * FIELD_SIZE;
-
-            setLastState((prev) => {
-              if (!prev) return prev;
-              const next = {
-                ...prev,
-                positions: { ...prev.positions },
-              };
-              if (next.positions[dragRef.draggingId]) {
-                next.positions[dragRef.draggingId] = [wx, wy];
-              }
-              dragRef.lastPositions = next.positions;
-              drawStateToCanvas(next, canvas, trailRef.current);
-              return next;
-            });
-          };
-
-          const handleMouseUp = () => {
-            if (dragRef.isDragging && dragRef.draggingId && testPaused && dragRef.lastPositions && socketRef.current) {
-              socketRef.current.emit("test_set_positions", { positions: dragRef.lastPositions });
-            }
-            dragRef.isDragging = false;
-            dragRef.draggingId = null;
-            dragRef.lastPositions = null;
-            setDraggingId(null);
-          };
-
-          const handleContextMenu = (e) => {
+          const onCtx = e => {
             if (!testRunning) return;
             e.preventDefault();
             const state = lastStateRef.current;
-            if (!state || !state.positions) return;
-            const [x, y] = eventToCanvasCoords(e, canvas);
-            let nearestId = null;
-            let minDist = 9999;
-            Object.entries(state.positions).forEach(([id, pos]) => {
-              const [cx, cy] = worldToCanvas(pos[0], pos[1], canvas);
-              const d = Math.sqrt((x - cx) ** 2 + (y - cy) ** 2);
-              if (d < 24 && d < minDist) {
-                minDist = d;
-                nearestId = id;
-              }
+            if (!state?.positions) return;
+            const [x,y] = e2c(e,c);
+            let near = null, best = 24;
+            Object.entries(state.positions).forEach(([id,pos]) => {
+              const [cx,cy] = w2c(pos[0],pos[1],c);
+              const d = Math.hypot(x-cx,y-cy);
+              if (d<best) { best=d; near=id; }
             });
-            if (nearestId && socketRef.current) {
-              socketRef.current.emit("test_kill_drone", { drone_id: nearestId });
-            }
+            if (near) socketRef.current?.emit("test_kill_drone",{drone_id:near});
           };
-
-          const handleMouseLeave = () => setHoveredDroneId(null);
-
-          canvas.addEventListener("mousedown", handleMouseDown);
-          canvas.addEventListener("mousemove", handleMouseMove);
-          canvas.addEventListener("mouseleave", handleMouseLeave);
-          canvas.addEventListener("contextmenu", handleContextMenu);
-          window.addEventListener("mouseup", handleMouseUp);
-
-          return () => {
-            canvas.removeEventListener("mousedown", handleMouseDown);
-            canvas.removeEventListener("mousemove", handleMouseMove);
-            canvas.removeEventListener("mouseleave", handleMouseLeave);
-            canvas.removeEventListener("contextmenu", handleContextMenu);
-            window.removeEventListener("mouseup", handleMouseUp);
-          };
-        }, [testRunning, testPaused]);
-        useEffect(() => {
-          if (!testRunning) setClickedDroneId(null);
+          const onLeave = () => setHoveredDrone(null);
+          c.addEventListener("mousemove", onMove);
+          c.addEventListener("contextmenu", onCtx);
+          c.addEventListener("mouseleave", onLeave);
+          return () => { c.removeEventListener("mousemove",onMove); c.removeEventListener("contextmenu",onCtx); c.removeEventListener("mouseleave",onLeave); };
         }, [testRunning]);
-
-        const handleExportModel = async () => {
-          try {
-            const res = await fetch("/train/export");
-            if (!res.ok) {
-              const data = await res.json().catch(() => ({}));
-              setTrainStatus(data.message || "No trained model to export yet");
-              return;
-            }
-            const blob = await res.blob();
-            const ts = new Date().toISOString().slice(0, 19).replace(/[-:T]/g, "").replace("T", "_");
-            const url = URL.createObjectURL(blob);
-            const a = document.createElement("a");
-            a.href = url;
-            a.download = `swarmcon_weights_${ts}.pkl`;
-            a.click();
-            URL.revokeObjectURL(url);
-            setTrainStatus("Model exported");
-          } catch (e) {
-            setTrainStatus("Export failed: " + (e.message || "network error"));
-          }
-        };
-
-        const importInputRef = useRef(null);
-        const handleImportModelClick = () => {
-          importInputRef.current?.click();
-        };
-        const handleImportModelFile = async (e) => {
-          const file = e.target.files?.[0];
-          e.target.value = "";
-          if (!file) return;
-          setTrainStatus("Importing model...");
-          try {
-            const formData = new FormData();
-            formData.append("file", file);
-            const res = await fetch("/train/import", {
-              method: "POST",
-              body: formData,
-            });
-            const data = await res.json();
-            if (!res.ok) {
-              setTrainStatus(data.message || "Import failed");
-              return;
-            }
-            setTrainStatus(data.message || "Model imported");
-            setSimStatus("Model imported — create simulation");
-          } catch (err) {
-            setTrainStatus("Import failed: " + (err.message || "network error"));
-          }
-        };
 
         const handleToggleTrain = async () => {
           if (trainState.status === "training") {
-            setTrainStatus("Pausing training...");
-            await fetch("/train/stop", {
-              method: "POST",
-              headers: { "Content-Type": "application/json" },
-              body: JSON.stringify({ canceled: false }),
-            });
+            await fetch("/train/stop",{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify({canceled:false})});
           } else {
-            setTrainStatus("Starting training...");
-            setTrainLog([]);
-            lastLogLineRef.current = "";
-            lastIterRef.current = -1;
-            await fetch("/train/start", {
-              method: "POST",
-              headers: { "Content-Type": "application/json" },
-              body: JSON.stringify({
-                train_mode: trainMode,
-                num_agents: trainNumAgents,
-                max_steps: trainMaxSteps,
-              }),
-            });
+            setTrainLog([]); lastLogRef.current=""; lastIterRef.current=-1;
+            await fetch("/train/start",{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify({team_size:teamSize,max_steps:maxSteps})});
           }
         };
 
-        const handleStartSimulation = async () => {
+        const handleStartSim = async () => {
           if (testRunning) {
-            if (testPaused) {
-              socketRef.current?.emit("test_resume");
-              setTestPaused(false);
-              setSimStatus("Resuming...");
-            } else {
-              socketRef.current?.emit("test_pause");
-              setTestPaused(true);
-              setSimStatus("Paused — drag to reposition, right‑click to kill");
-            }
+            if (testPaused) { socketRef.current?.emit("test_resume"); setTestPaused(false); }
+            else { socketRef.current?.emit("test_pause"); setTestPaused(true); }
             return;
           }
-          if (!lastState || !lastState.positions) {
-            setSimStatus("Creating simulation (first time may take a minute)...");
-            try {
-              const res = await fetch("/test/create", {
-                method: "POST",
-                headers: { "Content-Type": "application/json" },
-                body: JSON.stringify({ num_agents: simDrones, base_lifetime_sec: simBattery }),
-              });
-              const data = await res.json();
-              if (!res.ok) {
-                setSimStatus(data.message || "Create failed");
-                return;
-              }
-              trailRef.current = {};
-              prevStateRef.current = null;
-              setLastState(data.state);
-              setSimDrones(data.state.num_drones);
-              setTestStats({
-                num_drones: data.state.num_drones,
-                num_active_drones: data.state.num_active_drones,
-                num_components: data.state.num_components,
-                largest_component_size: data.state.largest_component_size,
-                current_connectivity_ratio: data.state.current_connectivity_ratio,
-                average_connectivity_ratio: data.state.average_connectivity_ratio,
-                step: data.state.step,
-              });
-              if (data.state.origin_episodes_total != null || data.state.origin_timesteps_total != null) {
-                setTestOrigin({
-                  episodes_total: data.state.origin_episodes_total ?? 0,
-                  timesteps_total: data.state.origin_timesteps_total ?? 0,
-                });
-              } else {
-                setTestOrigin(null);
-              }
-              setSimStatus("Simulation ready — drag to reposition");
-              drawStateToCanvas(data.state, canvasRef.current, trailRef.current);
-            } catch (e) {
-              setSimStatus("Create failed: " + (e.message || "network error"));
-            }
+          const compBody = {composition:{blue:blueComp, red:redComp}};
+          if (!lastState?.positions) {
+            const res = await fetch("/test/create",{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify(compBody)});
+            const d = await res.json();
+            if (d.state) { setLastState(d.state); drawState(d.state, canvasRef.current, trailRef.current); }
             return;
           }
-          setSimStatus("Starting simulation...");
-          setTestRunning(true);
-          await fetch("/test/run", {
-            method: "POST",
-            headers: { "Content-Type": "application/json" },
-            body: JSON.stringify({ steps: simSteps, num_agents: simDrones, base_lifetime_sec: simBattery, speed: simSpeed, positions: lastState.positions, use_best_weights: useBestWeights }),
-          });
+          setTestRunning(true); setSimFinished(false); displayPosRef.current={};
+          await fetch("/test/run",{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify({steps:simSteps,...compBody,speed:simSpeed,use_best_weights:useBest})});
         };
 
-        const handleStopOrResetSimulation = async () => {
-          if (testRunning) {
-            socketRef.current?.emit("test_abort");
-            setTestRunning(false);
-            setTestPaused(false);
-            setSimulationFinished(true);
-            setSimStatus("Simulation stopped — click Reset for new placement");
-            return;
-          }
-          setSimulationFinished(false);
-          trailRef.current = {};
-          prevStateRef.current = null;
-          setSimStatus("Creating new simulation...");
-          try {
-            const res = await fetch("/test/create", {
-              method: "POST",
-              headers: { "Content-Type": "application/json" },
-              body: JSON.stringify({ num_agents: simDrones, base_lifetime_sec: simBattery }),
-            });
-            const data = await res.json();
-            if (!res.ok) {
-              setSimStatus(data.message || "Reset failed");
-              return;
-            }
-            const state = data.state;
-            setLastState(state);
-            setSimDrones(state.num_drones);
-            setTestStats({
-              num_drones: state.num_drones,
-              num_active_drones: state.num_active_drones,
-              num_components: state.num_components,
-              largest_component_size: state.largest_component_size,
-              current_connectivity_ratio: state.current_connectivity_ratio,
-              average_connectivity_ratio: state.average_connectivity_ratio,
-              step: state.step,
-            });
-            if (state.origin_episodes_total != null || state.origin_timesteps_total != null) {
-              setTestOrigin({
-                episodes_total: state.origin_episodes_total ?? 0,
-                timesteps_total: state.origin_timesteps_total ?? 0,
-              });
-            } else {
-              setTestOrigin(null);
-            }
-            setSimStatus("Fresh field — all drones revived, drag to reposition");
-            drawStateToCanvas(state, canvasRef.current, trailRef.current);
-          } catch (e) {
-            setSimStatus("Reset failed: " + (e.message || "network error"));
-          }
+        const handleReset = async () => {
+          if (testRunning) { socketRef.current?.emit("test_abort"); setTestRunning(false); setTestPaused(false); setSimFinished(true); return; }
+          setSimFinished(false); trailRef.current={}; prevStateRef.current=null; visualEvents=[]; displayPosRef.current={};
+          const res = await fetch("/test/create",{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify({composition:{blue:blueComp,red:redComp}})});
+          const d = await res.json();
+          if (d.state) { setLastState(d.state); drawState(d.state, canvasRef.current, trailRef.current); }
         };
+
+        const s = lastState || {};
+        const blueAlive = s.blue_alive ?? 0, redAlive = s.red_alive ?? 0;
+        const blueKills = s.blue_kills ?? 0, redKills = s.red_kills ?? 0;
+        const bCount = s.blue_count ?? blueTotal;
+        const rCount = s.red_count ?? redTotal;
+        const fmt2 = n => String(Math.floor(n)).padStart(2,"0");
+        const elapsed = trainState.training_elapsed_seconds ?? 0;
+        const timeStr = elapsed >= 3600 ? `${Math.floor(elapsed/3600)}:${fmt2((elapsed%3600)/60)}:${fmt2(elapsed%60)}` : `${Math.floor(elapsed/60)}:${fmt2(elapsed%60)}`;
 
         return (
           <div className="cards-row">
-            {/* Training stats card */}
+            {/* Training */}
             <div className="card">
               <div className="header">
                 <div>
-                  <div className="title">Training</div>
-                  <div className="subtitle">
-                    {trainState.train_mode === "rllib"
-                      ? "RLlib PPO · shared policy across drones"
-                      : trainState.train_mode === "evolutionary_shared"
-                        ? "Evolutionary (shared) · population of policies · all drones same policy per episode"
-                        : "Evolutionary · per-drone policies · replicate top reward"}
-                    {" · "}
-                    {trainState.device}
-                  </div>
+                  <div className="title">Training — Self-Play PPO</div>
+                  <div className="subtitle">Shared policy · both teams · {trainState.device}</div>
                 </div>
-                <div className="pill">
-                  {connected
-                    ? (trainState.status === "training" ? "Training" : trainState.status === "paused" ? "Paused" : "Idle")
-                    : "Disconnected"}
+                <div className={`pill ${trainState.status==="training"?"pill-ok":"pill-idle"}`}>
+                  {connected ? (trainState.status==="training"?"Training":trainState.status==="paused"?"Paused":"Idle") : "Offline"}
                 </div>
               </div>
 
-              <div className="controls" style={{ marginBottom: "6px" }}>
-                <select
-                  value={trainMode}
-                  onChange={(e) => {
-                    const m = e.target.value;
-                    setTrainMode(m);
-                    fetch("/train/config", {
-                      method: "POST",
-                      headers: { "Content-Type": "application/json" },
-                      body: JSON.stringify({ train_mode: m }),
-                    }).catch(() => {});
-                  }}
-                  disabled={trainState.status === "training"}
-                  style={{
-                    padding: "6px 10px",
-                    borderRadius: "6px",
-                    fontSize: "13px",
-                    cursor: trainState.status === "training" ? "not-allowed" : "pointer",
-                  }}
-                >
-                  <option value="evolutionary">Evolutionary (per-drone, replicate top)</option>
-                  <option value="evolutionary_shared">Evolutionary (shared policy)</option>
-                  <option value="rllib">RLlib PPO (shared policy)</option>
-                </select>
-                <label style={{ display: "flex", alignItems: "center", gap: "6px", fontSize: "0.85rem", color: "#4b5563" }}>
-                  Drones:
-                  <input
-                    type="number"
-                    disabled={trainState.status === "training"}
-                    min={1}
-                    max={64}
-                    value={trainNumAgents}
-                    onChange={(e) => setTrainNumAgents(Math.max(1, Math.min(64, Number(e.target.value) || 8)))}
-                    style={{ width: "52px", padding: "4px 8px", borderRadius: "6px", border: "1px solid #cbd5e1", fontSize: "0.85rem", opacity: trainState.status === "training" ? 0.6 : 1 }}
-                  />
-                </label>
-                <label style={{ display: "flex", alignItems: "center", gap: "6px", fontSize: "0.85rem", color: "#4b5563" }}>
-                  Steps:
-                  <input
-                    type="number"
-                    disabled={trainState.status === "training"}
-                    min={50}
-                    max={10000}
-                    step={50}
-                    value={trainMaxSteps}
-                    onChange={(e) => setTrainMaxSteps(Math.max(50, Math.min(10000, Number(e.target.value) || 300)))}
-                    style={{ width: "72px", padding: "4px 8px", borderRadius: "6px", border: "1px solid #cbd5e1", fontSize: "0.85rem", opacity: trainState.status === "training" ? 0.6 : 1 }}
-                  />
-                </label>
+              <div className="controls">
+                <label>Team size: <input type="number" min={2} max={20} value={teamSize} disabled={trainState.status==="training"} onChange={e=>setTeamSize(Math.max(2,Math.min(20,+e.target.value||5)))} style={{width:"52px"}} /></label>
+                <label>Steps: <input type="number" min={50} max={10000} step={50} value={maxSteps} disabled={trainState.status==="training"} onChange={e=>setMaxSteps(Math.max(50,Math.min(10000,+e.target.value||500)))} style={{width:"72px"}} /></label>
               </div>
               <div className="controls">
-                <button className="btn-primary" onClick={handleToggleTrain}>
-                  {trainState.status === "training"
-                    ? "⏸ Pause Training"
-                    : "▶ Start Training"}
+                <button className="btn-blue" onClick={handleToggleTrain}>
+                  {trainState.status==="training"?"⏸ Pause":"▶ Start Training"}
                 </button>
-                {(trainState.status === "training" || trainState.status === "paused") && (
-                  <button
-                    className="btn-outline"
-                    onClick={async () => {
-                      setTrainStatus("Cancelling training...");
-                      await fetch("/train/stop", {
-                        method: "POST",
-                        headers: { "Content-Type": "application/json" },
-                        body: JSON.stringify({ canceled: true }),
-                      });
-                    }}
-                  >
-                    Cancel Training
-                  </button>
+                {(trainState.status==="training"||trainState.status==="paused") && (
+                  <button className="btn-outline" onClick={()=>fetch("/train/stop",{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify({canceled:true})})}>Cancel</button>
                 )}
-                <button
-                  className="btn-outline"
-                  onClick={handleExportModel}
-                >
-                  Export Model
-                </button>
-                <input
-                  type="file"
-                  ref={importInputRef}
-                  accept=".pkl"
-                  style={{ display: "none" }}
-                  onChange={handleImportModelFile}
-                />
-                <button
-                  className="btn-outline"
-                  onClick={handleImportModelClick}
-                >
-                  Import Model
-                </button>
+                <button className="btn-outline" onClick={async()=>{
+                  const r=await fetch("/train/export"); if(!r.ok) return;
+                  const b=await r.blob(); const u=URL.createObjectURL(b);
+                  const a=document.createElement("a"); a.href=u; a.download="dogfight_weights.pkl"; a.click();
+                }}>Export</button>
               </div>
 
-              <div className="status-bar status-bar-training">
-                <div>{connected ? (trainState.status === "training" ? "Training" + ".".repeat(trainingDotCount + 1) : trainStatus) : "Disconnected"}</div>
-                <div>
-                  {connected
-                    ? (() => {
-                        const s = trainState.training_elapsed_seconds ?? 0;
-                        const fmt = (n) => String(Math.floor(n)).padStart(2, "0");
-                        const timeStr = s >= 3600
-                          ? `${Math.floor(s / 3600)}:${fmt((s % 3600) / 60)}:${fmt(s % 60)}`
-                          : `${Math.floor(s / 60)}:${fmt(s % 60)}`;
-                        return `Iter: ${trainState.iteration ?? 0} · Time: ${timeStr} · Episodes: ${trainState.episodes_total} · Timesteps: ${trainState.timesteps_total} · Reward: ${trainState.episode_reward_mean.toFixed(2)}`;
-                      })()
-                    : "Reconnect to see training status"}
-                </div>
+              <div className="status-bar">
+                <span>{trainState.status==="training" ? "Training"+".".repeat(dotCount+1) : trainState.status==="paused"?"Paused":"Idle"}</span>
+                <span>Iter {trainState.iteration} · {timeStr} · Ep {trainState.episodes_total} · Reward {trainState.episode_reward_mean.toFixed(2)}</span>
               </div>
-              <div
-                style={{
-                  marginTop: "8px",
-                  padding: "8px 10px",
-                  background: "#1e293b",
-                  borderRadius: "8px",
-                  fontFamily: "monospace",
-                  fontSize: "0.75rem",
-                  color: "#e2e8f0",
-                  height: "540px",
-                  overflowY: "auto",
-                }}
-              >
-                {trainLog.length === 0 ? (
-                  <span style={{ color: "#94a3b8" }}>No training output yet</span>
-                ) : (
-                  trainLog.map((line, i) => (
-                    <div key={i} style={{ marginBottom: "2px" }}>{line}</div>
-                  ))
-                )}
+
+              <div style={{marginTop:"6px",padding:"8px 10px",background:"#f8fafc",borderRadius:"8px",fontFamily:"monospace",fontSize:"0.72rem",color:"#475569",height:"540px",overflowY:"auto",border:"1px solid #e2e8f0"}}>
+                {trainLog.length===0
+                  ? <span style={{color:"#94a3b8"}}>No training output yet</span>
+                  : trainLog.map((l,i) => <div key={i} style={{marginBottom:"2px"}}>{l}</div>)}
               </div>
             </div>
 
-            {/* Test simulation card */}
-            <div className="card card-simulation">
+            {/* Simulation */}
+            <div className="card">
               <div className="header">
                 <div>
-                  <div className="title">Test Simulation</div>
-                  <div
-                    className="subtitle"
-                    style={{
-                      display: "flex",
-                      justifyContent: "space-between",
-                      alignItems: "center",
-                      gap: "4px",
-                    }}
-                  >
-                    <span>Snapshot rollout with connectivity metrics</span>
-                    <span style={{ color: "#94a3b8" }}>·</span>
-                    <span>
-                      {testOrigin
-                        ? (testOrigin.use_best_weights
-                            ? `Best weights (iter ${testOrigin.best_iteration}, reward ${typeof testOrigin.best_episode_reward_mean === "number" ? testOrigin.best_episode_reward_mean.toFixed(2) : "—"}) · episodes ${testOrigin.episodes_total} · timesteps ${testOrigin.timesteps_total}`
-                            : `Based on training snapshot at episodes ${testOrigin.episodes_total} · timesteps ${testOrigin.timesteps_total}`)
-                        : "No training snapshot yet"}
-                    </span>
+                  <div className="title">Dogfight Arena</div>
+                  <div className="subtitle">
+                    {s.game_over ? (s.winner==="draw" ? "DRAW" : `${(s.winner||"").toUpperCase()} WINS!`) : testRunning ? `Step ${s.step||0}` : "Configure and run"}
                   </div>
                 </div>
-                <div className="pill">
-                  {connected
-                    ? (testRunning ? "Running" : "Idle / Editable")
-                    : "Disconnected"}
+                <div className={`pill ${testRunning?"pill-ok":"pill-idle"}`}>
+                  {testRunning ? (testPaused?"Paused":"Live") : "Ready"}
                 </div>
               </div>
 
-              <div className="controls" style={{ alignItems: "center", flexWrap: "wrap", marginBottom: "6px" }}>
-                <label style={{ display: "flex", alignItems: "center", gap: "6px", fontSize: "0.85rem", color: "#4b5563" }}>
-                  Steps:
-                  <input
-                    type="number"
-                    disabled={testRunning}
-                    min={100}
-                    max={10000}
-                    step={100}
-                    value={simSteps}
-                    onChange={(e) => setSimSteps(Math.max(100, Math.min(10000, Number(e.target.value) || 2000)))}
-                    style={{ width: "72px", padding: "4px 8px", borderRadius: "6px", border: "1px solid #cbd5e1", fontSize: "0.85rem", opacity: testRunning ? 0.6 : 1, cursor: testRunning ? "not-allowed" : "text" }}
-                  />
-                </label>
-                <label style={{ display: "flex", alignItems: "center", gap: "6px", fontSize: "0.85rem", color: "#4b5563" }}>
-                  Drones:
-                  <input
-                    type="number"
-                    disabled={testRunning}
-                    min={2}
-                    max={50}
-                    value={simDrones}
-                    onChange={(e) => setSimDrones(Math.max(2, Math.min(50, Number(e.target.value) || 10)))}
-                    style={{ width: "52px", padding: "4px 8px", borderRadius: "6px", border: "1px solid #cbd5e1", fontSize: "0.85rem", opacity: testRunning ? 0.6 : 1, cursor: testRunning ? "not-allowed" : "text" }}
-                  />
-                </label>
-                <label style={{ display: "flex", alignItems: "center", gap: "6px", fontSize: "0.85rem", color: "#4b5563" }}>
-                  Battery (s):
-                  <input
-                    type="number"
-                    disabled={testRunning}
-                    min={50}
-                    max={4000}
-                    step={100}
-                    value={simBattery}
-                    onChange={(e) => {
-                      let v = Math.max(50, Math.min(4000, Number(e.target.value) || 600));
-                      if (v !== 50) v = Math.round(v / 100) * 100;
-                      setSimBattery(v);
-                    }}
-                    style={{ width: "68px", padding: "4px 8px", borderRadius: "6px", border: "1px solid #cbd5e1", fontSize: "0.85rem", opacity: testRunning ? 0.6 : 1, cursor: testRunning ? "not-allowed" : "text" }}
-                  />
-                </label>
-                <label style={{ display: "flex", alignItems: "center", gap: "6px", fontSize: "0.85rem", color: "#4b5563", minWidth: "120px" }}>
-                  Speed:
-                  <input
-                    type="range"
-                    min={0.25}
-                    max={32}
-                    step={0.25}
-                    value={simSpeed}
-                    style={{ width: "72px" }}
-                    onInput={(e) => {
-                      const v = Number(e.target.value);
-                      setSimSpeed(v);
-                      socketRef.current?.emit("test_set_speed", { speed: v });
-                    }}
-                    onChange={(e) => {
-                      const v = Number(e.target.value);
-                      setSimSpeed(v);
-                      socketRef.current?.emit("test_set_speed", { speed: v });
-                    }}
-                  />
-                  <span style={{ minWidth: "32px" }}>{simSpeed}x</span>
-                </label>
-                <label style={{ display: "flex", alignItems: "center", gap: "6px", fontSize: "0.85rem", color: "#4b5563", cursor: testRunning ? "default" : "pointer" }}>
-                  <input
-                    type="checkbox"
-                    checked={useBestWeights}
-                    disabled={testRunning}
-                    onChange={(e) => setUseBestWeights(e.target.checked)}
-                    style={{ opacity: testRunning ? 0.6 : 1 }}
-                  />
-                  Start with best weights
-                </label>
-              </div>
-              <div className="controls" style={{ alignItems: "center", flexWrap: "wrap" }}>
-                <button
-                  className="btn-primary"
-                  onClick={handleStartSimulation}
-                  disabled={simulationFinished}
-                  style={{ opacity: simulationFinished ? 0.6 : 1, cursor: simulationFinished ? "not-allowed" : "pointer" }}
-                >
-                  {testRunning
-                    ? (testPaused ? "▶ Continue Simulation" : "⏸ Pause Simulation")
-                    : (lastState ? "Start Simulation" : "Create Simulation")}
-                </button>
-                <button
-                  className="btn-outline"
-                  onClick={handleStopOrResetSimulation}
-                >
-                  {testRunning ? "Stop Simulation" : "Reset Simulation"}
-                </button>
-                {trainState.status === "training" && !testRunning && (
-                  <button
-                    className="btn-outline"
-                    onClick={async () => {
-                      setSimStatus("Observing training episode...");
-                      setTestRunning(true);
-                      try {
-                        let epTotal = trainEpisodesRef.current;
-                        try {
-                          const statusRes = await fetch("/train/status");
-                          if (statusRes.ok) {
-                            const s = await statusRes.json();
-                            epTotal = Math.max(epTotal, s.episodes_total ?? 0);
-                          }
-                        } catch (_) {}
-                        const res = await fetch("/test/observe-training-episode", {
-                          method: "POST",
-                          headers: { "Content-Type": "application/json" },
-                        });
-                        const data = await res.json();
-                        if (!res.ok) {
-                          setSimStatus(data.message || "Observe failed");
-                          setTestRunning(false);
-                        } else {
-                          epTotal = Math.max(epTotal, data.episodes_total ?? 0, trainEpisodesRef.current);
-                          setSimStatus(`Observing training episode #${epTotal + 1}...`);
-                        }
-                      } catch (e) {
-                        setSimStatus("Observe failed: " + (e.message || "network error"));
-                        setTestRunning(false);
-                      }
-                    }}
-                  >
-                    Observe training episode
-                  </button>
-                )}
+              <div className="team-row">
+                <div className="team-box team-blue-bg">
+                  <div className="team-label" style={{color:"#2563eb"}}>Blue Team</div>
+                  <div className="team-score" style={{color:"#1d4ed8"}}>{blueKills}</div>
+                  <div className="team-alive">{blueAlive}/{bCount} alive</div>
+                </div>
+                <div className="team-box team-red-bg">
+                  <div className="team-label" style={{color:"#dc2626"}}>Red Team</div>
+                  <div className="team-score" style={{color:"#b91c1c"}}>{redKills}</div>
+                  <div className="team-alive">{redAlive}/{rCount} alive</div>
+                </div>
               </div>
 
-              <div className="status-bar" style={{ marginBottom: "1em" }}>
-                <div>{connected ? simStatus : "Disconnected"}</div>
-                <div>
-                  {connected
-                    ? (testStats
-                        ? `Step ${testStats.step} · Drones: ${testStats.num_drones} (alive ${testStats.num_active_drones})`
-                        : "No test run yet")
-                    : "Reconnect to run simulations"}
+              <div style={{display:"grid",gridTemplateColumns:"1fr 1fr",gap:"6px",marginBottom:"8px",fontSize:"0.78rem"}}>
+                <div style={{background:"rgba(37,99,235,0.06)",borderRadius:"6px",padding:"6px 8px",border:"1px solid rgba(59,130,246,0.2)"}}>
+                  <div style={{fontWeight:600,color:"#2563eb",marginBottom:"4px"}}>Blue</div>
+                  <div style={{display:"grid",gridTemplateColumns:"auto 1fr",rowGap:"3px",columnGap:"8px"}}>
+                    <label style={{fontSize:"0.75rem",color:"#475569"}}>Cargo:</label>
+                    <input type="number" min={0} max={20} value={blueComp.cargo} disabled={testRunning}
+                      onChange={e=>{const v=Math.max(0,Math.min(20,+e.target.value||0)); setBlueComp(p=>{const next={...p,cargo:v}; const sum=Object.values(next).reduce((a,b)=>a+b,0); if(sum<2) next.armed+= (2-sum); return next;});}} style={{width:"54px"}} />
+
+                    <label style={{fontSize:"0.75rem",color:"#475569"}}>Armed:</label>
+                    <input type="number" min={0} max={20} value={blueComp.armed} disabled={testRunning}
+                      onChange={e=>{const v=Math.max(0,Math.min(20,+e.target.value||0)); setBlueComp(p=>{const next={...p,armed:v}; const sum=Object.values(next).reduce((a,b)=>a+b,0); if(sum<2) next.armed+=(2-sum); return next;});}} style={{width:"54px"}} />
+
+                    <label style={{fontSize:"0.75rem",color:"#475569"}}>Interceptor:</label>
+                    <input type="number" min={0} max={20} value={blueComp.interceptor} disabled={testRunning}
+                      onChange={e=>{const v=Math.max(0,Math.min(20,+e.target.value||0)); setBlueComp(p=>{const next={...p,interceptor:v}; const sum=Object.values(next).reduce((a,b)=>a+b,0); if(sum<2) next.armed+=(2-sum); return next;});}} style={{width:"54px"}} />
+
+                    <label style={{fontSize:"0.75rem",color:"#475569"}}>Armed int.:</label>
+                    <input type="number" min={0} max={20} value={blueComp.armed_interceptor} disabled={testRunning}
+                      onChange={e=>{const v=Math.max(0,Math.min(20,+e.target.value||0)); setBlueComp(p=>{const next={...p,armed_interceptor:v}; const sum=Object.values(next).reduce((a,b)=>a+b,0); if(sum<2) next.armed+=(2-sum); return next;});}} style={{width:"54px"}} />
+                  </div>
+                  <div style={{marginTop:"6px",fontSize:"0.7rem",color:"#64748b"}}>Total: {blueTotal}</div>
                 </div>
+
+                <div style={{background:"rgba(220,38,38,0.06)",borderRadius:"6px",padding:"6px 8px",border:"1px solid rgba(248,113,113,0.2)"}}>
+                  <div style={{fontWeight:600,color:"#dc2626",marginBottom:"4px"}}>Red</div>
+                  <div style={{display:"grid",gridTemplateColumns:"auto 1fr",rowGap:"3px",columnGap:"8px"}}>
+                    <label style={{fontSize:"0.75rem",color:"#475569"}}>Cargo:</label>
+                    <input type="number" min={0} max={20} value={redComp.cargo} disabled={testRunning}
+                      onChange={e=>{const v=Math.max(0,Math.min(20,+e.target.value||0)); setRedComp(p=>{const next={...p,cargo:v}; const sum=Object.values(next).reduce((a,b)=>a+b,0); if(sum<2) next.armed+=(2-sum); return next;});}} style={{width:"54px"}} />
+
+                    <label style={{fontSize:"0.75rem",color:"#475569"}}>Armed:</label>
+                    <input type="number" min={0} max={20} value={redComp.armed} disabled={testRunning}
+                      onChange={e=>{const v=Math.max(0,Math.min(20,+e.target.value||0)); setRedComp(p=>{const next={...p,armed:v}; const sum=Object.values(next).reduce((a,b)=>a+b,0); if(sum<2) next.armed+=(2-sum); return next;});}} style={{width:"54px"}} />
+
+                    <label style={{fontSize:"0.75rem",color:"#475569"}}>Interceptor:</label>
+                    <input type="number" min={0} max={20} value={redComp.interceptor} disabled={testRunning}
+                      onChange={e=>{const v=Math.max(0,Math.min(20,+e.target.value||0)); setRedComp(p=>{const next={...p,interceptor:v}; const sum=Object.values(next).reduce((a,b)=>a+b,0); if(sum<2) next.armed+=(2-sum); return next;});}} style={{width:"54px"}} />
+
+                    <label style={{fontSize:"0.75rem",color:"#475569"}}>Armed int.:</label>
+                    <input type="number" min={0} max={20} value={redComp.armed_interceptor} disabled={testRunning}
+                      onChange={e=>{const v=Math.max(0,Math.min(20,+e.target.value||0)); setRedComp(p=>{const next={...p,armed_interceptor:v}; const sum=Object.values(next).reduce((a,b)=>a+b,0); if(sum<2) next.armed+=(2-sum); return next;});}} style={{width:"54px"}} />
+                  </div>
+                  <div style={{marginTop:"6px",fontSize:"0.7rem",color:"#64748b"}}>Total: {redTotal}</div>
+                </div>
+              </div>
+              <div className="controls">
+                <label>Steps: <input type="number" min={100} max={5000} step={100} value={simSteps} disabled={testRunning} onChange={e=>setSimSteps(Math.max(100,+e.target.value||1000))} style={{width:"68px"}} /></label>
+                <label>Speed: <input type="range" min={0.25} max={32} step={0.25} value={simSpeed} style={{width:"80px"}} onInput={e=>{const v=+e.target.value;setSimSpeed(v);socketRef.current?.emit("test_set_speed",{speed:v});}} /> <span style={{minWidth:"32px"}}>{simSpeed}x</span></label>
+                <label><input type="checkbox" checked={useBest} disabled={testRunning} onChange={e=>setUseBest(e.target.checked)} /> Best weights</label>
+              </div>
+              <div className="controls">
+                <button className="btn-blue" onClick={handleStartSim} disabled={simFinished} style={{opacity:simFinished?0.5:1}}>
+                  {testRunning ? (testPaused?"▶ Resume":"⏸ Pause") : (lastState?"Start Battle":"Create Arena")}
+                </button>
+                <button className="btn-outline" onClick={handleReset}>{testRunning?"Stop":"Reset"}</button>
               </div>
 
               <div className="sim-canvas-row">
                 <div className="canvas-wrapper" ref={wrapperRef}>
                   <canvas id="sim-canvas" ref={canvasRef}></canvas>
-                  {(hoveredDroneId || clickedDroneId) && testRunning && lastState && (
-                    <PerceptionTooltip
-                      droneId={hoveredDroneId || clickedDroneId}
-                      lastState={lastState}
-                      tooltipPos={tooltipPos}
-                      testPaused={testPaused}
-                      clickedDroneId={clickedDroneId}
-                    />
+                  {hoveredDrone && testRunning && lastState && (
+                    <div className="drone-tooltip" style={{left:tooltipPos.x+14,top:tooltipPos.y+14}}>
+                      <b>{hoveredDrone}</b> ({lastState.teams?.[hoveredDrone]||"?"})
+                      {lastState.is_master?.[hoveredDrone] ? " ★ MASTER" : ""}
+                      <br/>Type: {lastState.drone_types?.[hoveredDrone] || "?"}
+                      <br/>Ammo: {lastState.ammo?.[hoveredDrone] ?? "?"}/30
+                      <br/>Energy: {((lastState.energy?.[hoveredDrone]??0)*100).toFixed(0)}%
+                      <br/>Authorized: {lastState.authorized?.[hoveredDrone] ? "Yes" : "No"}
+                      <br/>Kills: {lastState.cumulative_kills?.[hoveredDrone] ?? 0}
+                      <br/>Reward: {(lastState.cumulative_reward?.[hoveredDrone]??0).toFixed(1)}
+                    </div>
                   )}
                 </div>
-                <div className="sim-stats-pane">
-                  <h4>Simulation stats</h4>
-                  {testStats ? (
+                <div className="stats-pane">
+                  <h4>Battle Stats</h4>
+                  {lastState ? (
                     <dl>
-                      <dt>Cumulative total</dt>
-                      <dd>{typeof testStats.cumulative_total_sum === "number" ? testStats.cumulative_total_sum.toFixed(2) : "0.00"}</dd>
-                      <dt>Cumulative per drone</dt>
-                      <dd>{typeof testStats.cumulative_total_mean === "number" ? testStats.cumulative_total_mean.toFixed(2) : "0.00"}</dd>
-                      <dt>Mean total (per step)</dt>
-                      <dd>{typeof testStats.mean_total_per_step === "number" ? testStats.mean_total_per_step.toFixed(2) : "0.00"}</dd>
-                      <dt>Avg per drone (per step)</dt>
-                      <dd>{typeof (testStats.sim_reward_mean ?? testStats.step_reward_mean) === "number" ? (testStats.sim_reward_mean ?? testStats.step_reward_mean).toFixed(2) : "0.00"}</dd>
-                      <dt>Current connectivity ratio</dt>
-                      <dd>{typeof testStats.current_connectivity_ratio === "number" ? testStats.current_connectivity_ratio.toFixed(2) : "0.00"}</dd>
-                      <dt>Avg connectivity ratio</dt>
-                      <dd>{typeof testStats.average_connectivity_ratio === "number" ? testStats.average_connectivity_ratio.toFixed(2) : "0.00"}</dd>
-                      <dt>Current num components</dt>
-                      <dd>{typeof testStats.num_components === "number" ? testStats.num_components : "0"}</dd>
-                      <dt>Avg num components</dt>
-                      <dd>{typeof testStats.average_num_components === "number" ? testStats.average_num_components.toFixed(2) : "0.00"}</dd>
-                      <dt>Avg dist per drone (m)</dt>
-                      <dd>{typeof testStats.average_distance_traveled_per_drone === "number" ? testStats.average_distance_traveled_per_drone.toFixed(1) : "0.0"}</dd>
+                      <dt>Step</dt><dd>{lastState.step??0}</dd>
+                      <dt>Blue alive</dt><dd>{blueAlive} / {bCount}</dd>
+                      <dt>Red alive</dt><dd>{redAlive} / {rCount}</dd>
+                      <dt>Blue kills</dt><dd>{blueKills}</dd>
+                      <dt>Red kills</dt><dd>{redKills}</dd>
+                      <dt>Blue master</dt><dd style={{color:"#2563eb"}}>{Object.entries(lastState.is_master||{}).find(([k,v])=>v&&lastState.teams?.[k]==="blue")?.[0]||"none"}</dd>
+                      <dt>Red master</dt><dd style={{color:"#dc2626"}}>{Object.entries(lastState.is_master||{}).find(([k,v])=>v&&lastState.teams?.[k]==="red")?.[0]||"none"}</dd>
+                      <dt>Winner</dt><dd>{lastState.game_over ? (lastState.winner==="draw"?"Draw":(lastState.winner||"?").toUpperCase()) : "—"}</dd>
                     </dl>
-                  ) : (
-                    <p style={{ margin: 0, color: "#94a3b8" }}>Run a simulation to see stats.</p>
+                  ) : <p style={{color:"#94a3b8",margin:0}}>Create arena to begin.</p>}
+
+                  {hoveredDrone && lastState && (
+                    <div style={{marginTop:"12px",borderTop:"1px solid #e2e8f0",paddingTop:"10px"}}>
+                      <h4>{hoveredDrone} {lastState.is_master?.[hoveredDrone]?"★":""}</h4>
+                      <dl>
+                        <dt>Team</dt><dd style={{color:lastState.teams?.[hoveredDrone]==="blue"?"#2563eb":"#dc2626"}}>{(lastState.teams?.[hoveredDrone]||"?").toUpperCase()}</dd>
+                        <dt>Type</dt><dd>{lastState.drone_types?.[hoveredDrone]||"?"}</dd>
+                        <dt>Alive</dt><dd>{lastState.alive?.[hoveredDrone]?"Yes":"No"}</dd>
+                        <dt>Ammo</dt><dd>{lastState.ammo?.[hoveredDrone]??0} / 30</dd>
+                        <dt>Energy</dt><dd>{((lastState.energy?.[hoveredDrone]??0)*100).toFixed(0)}%</dd>
+                        <dt>Authorized</dt><dd>{lastState.authorized?.[hoveredDrone]?"✓":"✗"}</dd>
+                        <dt>Kills</dt><dd>{lastState.cumulative_kills?.[hoveredDrone]??0}</dd>
+                        <dt>Shots fired</dt><dd>{lastState.shots_fired?.[hoveredDrone]??0}</dd>
+                        <dt>Shots hit</dt><dd>{lastState.shots_hit?.[hoveredDrone]??0}</dd>
+                        <dt>Distance</dt><dd>{(lastState.distance_traveled?.[hoveredDrone]??0).toFixed(0)}m</dd>
+                        <dt>Cum. reward</dt><dd>{(lastState.cumulative_reward?.[hoveredDrone]??0).toFixed(1)}</dd>
+                      </dl>
+                      <h4 style={{marginTop:"10px"}}>Perception Map</h4>
+                      <canvas ref={perceptionCanvasRef} width={220} height={220} className="perception-canvas" />
+                    </div>
                   )}
-                  <div className="sim-stats-pane" style={{ marginTop: "12px", minHeight: "260px" }}>
-                    {(hoveredDroneId || clickedDroneId) && lastState ? (
-                      <>
-                        <h4>Selected drone</h4>
-                        <dl>
-                          <dt>Drone</dt>
-                          <dd>{hoveredDroneId || clickedDroneId}</dd>
-                          <dt>Reward (step)</dt>
-                          <dd>{typeof lastState.rewards?.[hoveredDroneId || clickedDroneId] === "number" ? lastState.rewards[hoveredDroneId || clickedDroneId].toFixed(3) : "—"}</dd>
-                          <dt>Cumulative conn</dt>
-                          <dd>{typeof lastState.cumulative_connectivity?.[hoveredDroneId || clickedDroneId] === "number" ? lastState.cumulative_connectivity[hoveredDroneId || clickedDroneId].toFixed(2) : "—"}</dd>
-                          <dt>Cumulative coll</dt>
-                          <dd>{typeof lastState.cumulative_collision?.[hoveredDroneId || clickedDroneId] === "number" ? lastState.cumulative_collision[hoveredDroneId || clickedDroneId].toFixed(2) : "—"}</dd>
-                          <dt>Cumulative border</dt>
-                          <dd>{typeof lastState.cumulative_border?.[hoveredDroneId || clickedDroneId] === "number" ? lastState.cumulative_border[hoveredDroneId || clickedDroneId].toFixed(2) : "—"}</dd>
-                          <dt>Cumulative total</dt>
-                          <dd>{typeof lastState.cumulative_total?.[hoveredDroneId || clickedDroneId] === "number" ? lastState.cumulative_total[hoveredDroneId || clickedDroneId].toFixed(2) : "—"}</dd>
-                          <dt>Energy</dt>
-                          <dd>{((lastState.energy?.[hoveredDroneId || clickedDroneId] ?? 0) * 100).toFixed(1)}%</dd>
-                          <dt>Neighbors</dt>
-                          <dd>{lastState.neighbors?.[hoveredDroneId || clickedDroneId] ?? "—"}</dd>
-                          <dt>Component size</dt>
-                          <dd>{lastState.component_size?.[hoveredDroneId || clickedDroneId] ?? "—"}</dd>
-                        </dl>
-                        <div style={{ marginTop: "8px" }}>
-                          <canvas
-                            ref={selectedMapRef}
-                            width={160}
-                            height={160}
-                            style={{ display: "block", borderRadius: "6px", border: "1px solid #cbd5e1" }}
-                          />
-                        </div>
-                      </>
-                    ) : (
-                      <p style={{ fontSize: "0.8rem", color: "#94a3b8", margin: 0 }}>
-                        Hover a drone to see its stats and perception map.
-                      </p>
-                    )}
-                  </div>
                 </div>
               </div>
             </div>
@@ -1473,8 +860,7 @@
         );
       }
 
-      const root = ReactDOM.createRoot(document.getElementById("root"));
-      root.render(<App />);
+      ReactDOM.createRoot(document.getElementById("root")).render(<App />);
     </script>
   </body>
 </html>

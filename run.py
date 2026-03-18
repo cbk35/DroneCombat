@@ -49,7 +49,5 @@ from app.server import main
 if __name__ == "__main__":
     import socket
     hostname = socket.gethostname()
-    print(f"[SWARMCON] Starting on host: {hostname}", flush=True)
-    if os.environ.get("SWARMCON_TRAIN_HOST"):
-        print(f"[SWARMCON] Training will run on: {os.environ['SWARMCON_TRAIN_HOST']} (via SSH)", flush=True)
+    print(f"[SWARMCON] Dogfight server starting on host: {hostname}", flush=True)
     main()

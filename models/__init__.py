@@ -1,6 +1,5 @@
-"""Custom RLlib models for SwarmCon."""
+"""Custom RLlib models for SwarmCon dogfight."""
 
-from models.swarm_model import SwarmFlexModel
+from models.dogfight_model import DogfightModel
 
-__all__ = ["SwarmFlexModel"]
-
+__all__ = ["DogfightModel"]

@@ -1,3 +1,4 @@
-from env.swarm_env import DroneSwarmEnv
+from env.dogfight_env import DogfightEnv
+from env.recording_env import RecordingDogfightEnv
 
-__all__ = ["DroneSwarmEnv"]
+__all__ = ["DogfightEnv", "RecordingDogfightEnv"]
