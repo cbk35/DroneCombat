@@ -1,5 +1,7 @@
 """Standalone inference for the dogfight model (bypasses RLlib runtime)."""
 
+import os
+
 import numpy as np
 import torch
 
@@ -11,7 +13,9 @@ from env.dogfight_env import (
 
 _MIN_LOG_STD = -5.0
 _MAX_LOG_STD = 2.0
-_INF_LOG_STD_CAP = 0.10
+# Must match train_worker defaults so rollout behavior matches training clamps.
+_DEFAULT_BLUE_MAX_LOG_STD = 0.035
+_DEFAULT_RED_MAX_LOG_STD = 0.065
 
 
 def _squash(raw: torch.Tensor, low: np.ndarray, high: np.ndarray) -> np.ndarray:
@@ -32,37 +36,75 @@ def _make_obs_space():
 
 
 class StandaloneDogfightPolicy:
-    """Load RLlib weights and run inference without RLlib."""
+    """Load RLlib weights and run inference without RLlib.
+
+    Supports both the old single shared policy and the new asymmetric
+    blue/red policies. The caller must pass `agent_id` to `act` so we
+    can route to the correct team policy.
+    """
 
     def __init__(self, weights: dict, device: str = "cpu"):
         rllib_w = weights.get("weights", weights) if isinstance(weights, dict) else weights
-        policy_w = rllib_w.get("shared_policy", rllib_w)
-        if not policy_w:
-            raise ValueError("No shared_policy in weights dict")
 
         self.device = torch.device(device)
-        # action space: [speed 0-1, heading -1..1, fire 0-1]  → 3-dim  → 6 outputs (mean+logstd)
-        self._low = np.array([0.0, -1.0, 0.0], dtype=np.float32)
-        self._high = np.array([1.0, 1.0, 1.0], dtype=np.float32)
+        # [throttle, heading, climb, fire] → 4 dims → 8 outputs (mean+logstd)
+        self._low = np.array([0.0, -1.0, -1.0, 0.0], dtype=np.float32)
+        self._high = np.array([1.0, 1.0, 1.0, 1.0], dtype=np.float32)
 
         obs_space = _make_obs_space()
-        act_stub = type("A", (), {"shape": (3,)})()
+        act_stub = type("A", (), {"shape": (4,)})()
 
-        self.model = DogfightModel(obs_space, act_stub, 6, {}, "standalone")
-        state = {
-            k: torch.tensor(v, dtype=torch.float32) if isinstance(v, np.ndarray) else v.clone()
-            for k, v in policy_w.items()
-            if not k.startswith("_value_branch")
-        }
-        self.model.load_state_dict(state, strict=False)
-        self.model.to(self.device)
-        self.model.eval()
+        # Red-only training (current): only red policy exists.
+        if "red_policy" in rllib_w:
+            policy_keys = {"red": "red_policy"}
+        # Legacy: single shared policy.
+        elif "shared_policy" in rllib_w:
+            policy_keys = {"red": "shared_policy"}
+        else:
+            # Backward compatibility with older blue/red checkpoints.
+            policy_keys = {"red": "red_policy" if "red_policy" in rllib_w else "blue_policy"}
 
-    def act(self, obs: dict) -> np.ndarray:
+        self._models: dict[str, DogfightModel] = {}
+        for team, pkey in policy_keys.items():
+            pw = rllib_w.get(pkey)
+            if pw is None:
+                raise ValueError(f"Missing policy weights for '{pkey}'")
+            if team == "blue":
+                cap = float(os.environ.get("SWARMCON_BLUE_MAX_LOG_STD", str(_DEFAULT_BLUE_MAX_LOG_STD)))
+            else:
+                cap = float(os.environ.get("SWARMCON_RED_MAX_LOG_STD", str(_DEFAULT_RED_MAX_LOG_STD)))
+            model_cfg = {
+                "custom_model_config": {
+                    "mask_convoy_target_features": team == "red",
+                    "max_log_std": cap,
+                    "min_log_std": _MIN_LOG_STD,
+                }
+            }
+            model = DogfightModel(obs_space, act_stub, 8, model_cfg, f"standalone_{team}")
+            state = {
+                k: torch.tensor(v, dtype=torch.float32) if isinstance(v, np.ndarray) else v.clone()
+                for k, v in pw.items()
+                if not k.startswith("_value_branch")
+            }
+            model.load_state_dict(state, strict=False)
+            model.to(self.device)
+            model.eval()
+            self._models[team] = model
+
+    def _model_for(self, agent_id: str) -> DogfightModel:
+        team = "blue" if str(agent_id).startswith("blue") else "red"
+        if team not in self._models:
+            # Blue is scripted in current env; default to red model if queried.
+            team = "red"
+        return self._models[team]
+
+    def act(self, obs: dict, agent_id: str) -> np.ndarray:
         with torch.no_grad():
-            logits, _ = self.model.forward({"obs": obs}, [], None)
-            mean = logits[0, :3]
-            log_std = torch.clamp(logits[0, 3:6], _MIN_LOG_STD, _INF_LOG_STD_CAP)
+            model = self._model_for(agent_id)
+            logits, _ = model.forward({"obs": obs}, [], None)
+            mean = logits[0, :4]
+            # forward() already clamps log_std; use as-is for sampling.
+            log_std = logits[0, 4:8]
             std = torch.exp(log_std)
             raw = torch.distributions.Normal(mean, std).rsample()
             return _squash(raw, self._low, self._high)

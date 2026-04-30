@@ -1,7 +1,7 @@
 """RLlib custom model for the dogfight environment.
 
 Dual-attention architecture:
-  own (16-d) ─┐
+  own (18 + target slots) ─┐
                ├─ concat ─ MLP ─ logits / value
   friend_agg ─┤
   enemy_agg  ─┘
@@ -15,7 +15,14 @@ import torch
 import torch.nn as nn
 from ray.rllib.models.torch.torch_modelv2 import TorchModelV2
 
-from env.dogfight_env import OWN_DIM, FRIENDLY_DIM, ENEMY_DIM
+from env.dogfight_env import (
+    OWN_DIM,
+    FRIENDLY_DIM,
+    ENEMY_DIM,
+    OWN_IDX_TARGET_REL_X,
+    OWN_IDX_TARGET_REL_Y,
+    OWN_IDX_TARGET_REL_Z,
+)
 
 ENC_DIM = 32
 
@@ -25,6 +32,14 @@ class DogfightModel(TorchModelV2, nn.Module):
     def __init__(self, obs_space, action_space, num_outputs, model_config, name):
         TorchModelV2.__init__(self, obs_space, action_space, num_outputs, model_config, name)
         nn.Module.__init__(self)
+
+        cmc = (model_config or {}).get("custom_model_config") or {}
+        # Red policy: strip convoy target channels so the network cannot use them even if mis-set.
+        self._mask_convoy_target_features = bool(cmc.get("mask_convoy_target_features", False))
+        # Upper bound on log_std halves zigzag from Gaussian sampling (training + rollout).
+        # Typical RLlib default allows ~2.0 → very noisy actions; keep this low.
+        self._max_log_std = float(cmc.get("max_log_std", 0.06))
+        self._min_log_std = float(cmc.get("min_log_std", -5.0))
 
         self._friend_enc = nn.Linear(FRIENDLY_DIM, ENC_DIM)
         self._friend_query = nn.Linear(OWN_DIM, ENC_DIM)
@@ -96,12 +111,25 @@ class DogfightModel(TorchModelV2, nn.Module):
         if emask.dim() == 1:
             emask = emask.unsqueeze(0)
 
+        if self._mask_convoy_target_features and own.shape[-1] > OWN_IDX_TARGET_REL_Z:
+            own = own.clone()
+            own[..., OWN_IDX_TARGET_REL_X] = 0.0
+            own[..., OWN_IDX_TARGET_REL_Y] = 0.0
+            own[..., OWN_IDX_TARGET_REL_Z] = 0.0
+
         friend_vec = self._attend(self._friend_enc, self._friend_query, own, friends, fmask)
         enemy_vec = self._attend(self._enemy_enc, self._enemy_query, own, enemies, emask)
 
         x = torch.cat([own, friend_vec, enemy_vec], dim=-1)
         x = torch.nan_to_num(x, nan=0.0, posinf=1.0, neginf=-1.0)
         logits = torch.clamp(self._fc(x), -10.0, 10.0)
+        # Split mean vs log_std (Gaussian policy: num_outputs = 2 * action_dim).
+        half = logits.shape[-1] // 2
+        mean_part = logits[..., :half]
+        log_std_part = torch.clamp(
+            logits[..., half:], self._min_log_std, self._max_log_std
+        )
+        logits = torch.cat([mean_part, log_std_part], dim=-1)
         self._value_out = self._value_branch(x).squeeze(-1)
         self._value_out = torch.nan_to_num(self._value_out, nan=0.0)
         return logits, state

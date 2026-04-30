@@ -15,7 +15,8 @@
       }
       #root { width: 100%; max-width: 1560px; padding: 10px; }
       .cards-row { display: grid; gap: 12px; grid-template-columns: 1fr; }
-      @media (min-width: 1000px) { .cards-row { grid-template-columns: 1fr 1.7fr; } }
+      /* Training ~20% narrower than 1:1.7 split; simulation wider (8:19 ≈ was 10:17 at same total). */
+      @media (min-width: 1000px) { .cards-row { grid-template-columns: 8fr 19fr; } }
       .card {
         background: #ffffff; border-radius: 10px;
         box-shadow: 0 4px 16px rgba(0,0,0,0.08);
@@ -42,20 +43,39 @@
       .pill-ok   { background:rgba(22,163,74,0.1); border:1px solid rgba(34,197,94,0.3); color:#16a34a; }
       .pill-idle { background:rgba(100,116,139,0.1); border:1px solid rgba(148,163,184,0.3); color:#64748b; }
       .status-bar { display:flex; justify-content:space-between; font-size:0.78rem; color:#64748b; margin-bottom:8px; }
-      .sim-canvas-row { display:flex; gap:12px; align-items:flex-start; flex-wrap:wrap; }
+      .sim-canvas-row { display:flex; gap:10px; align-items:flex-start; flex-wrap:wrap; }
       .canvas-wrapper {
         position:relative; border-radius:10px; overflow:hidden;
         border:1px solid #e2e8f0; background:#f8fafc;
-        flex:0 0 auto; width:100%; max-width:640px; aspect-ratio:1;
+        flex:1 1 52%;
+        width:100%;
+        max-width:min(100%, 800px);
+        min-width:280px;
+        aspect-ratio:1;
       }
-      #sim-canvas { position:absolute; top:0; left:0; width:100%; height:100%; display:block; }
+      .battle-3d-mount { position:absolute; inset:0; z-index:0; }
+      .battle-3d-mount canvas { display:block; width:100% !important; height:100% !important; }
+      #sim-canvas.radar-overlay {
+        position:relative; width:100%; height:auto; z-index:1; display:block;
+        border-radius:8px; border:1px solid rgba(148,163,184,0.45);
+        box-shadow:0 4px 14px rgba(0,0,0,0.25); background:rgba(248,250,252,0.96);
+        cursor:crosshair; margin:0 0 8px 0;
+      }
       .stats-pane {
-        flex:1; min-width:220px; padding:12px 14px;
+        flex:0 1 252px;
+        min-width:180px;
+        max-width:min(252px, 34vw);
+        padding:10px 11px;
         background:#f8fafc; border:1px solid #e2e8f0;
-        border-radius:10px; font-size:0.8rem; color:#334155;
+        border-radius:10px; font-size:0.76rem; color:#334155;
       }
-      .stats-pane h4 { margin:0 0 8px; font-size:0.9rem; color:#0f172a; }
-      .stats-pane dl { margin:0; display:grid; gap:2px 12px; grid-template-columns:auto 1fr; }
+      .stats-pane h4 { margin:0 0 6px; font-size:0.86rem; color:#0f172a; }
+      .stats-pane dl {
+        margin:0; display:grid; gap:2px 9px;
+        grid-template-columns:minmax(0, 0.42fr) minmax(0, 0.58fr);
+        width:100%;
+      }
+      .stats-pane dl.drone-detail-dl { grid-template-columns:auto minmax(0, 1fr); gap:2px 8px; }
       .stats-pane dt { font-weight:500; color:#64748b; }
       .stats-pane dd { margin:0; text-align:right; font-variant-numeric:tabular-nums; }
       .team-row { display:flex; gap:16px; margin-bottom:6px; }
@@ -65,12 +85,6 @@
       .team-label { font-size:0.72rem; text-transform:uppercase; letter-spacing:0.1em; }
       .team-score { font-size:1.6rem; font-weight:700; }
       .team-alive { font-size:0.75rem; color:#64748b; }
-      .drone-tooltip {
-        position:fixed; padding:6px 10px; background:rgba(255,255,255,0.97); color:#1e293b;
-        font-size:0.72rem; border-radius:6px; white-space:nowrap;
-        pointer-events:none; z-index:100; box-shadow:0 4px 16px rgba(0,0,0,0.12);
-        border:1px solid #e2e8f0;
-      }
       label { font-size:0.82rem; color:#64748b; display:flex; align-items:center; gap:6px; }
       input[type="number"], select {
         background:#ffffff; color:#1e293b; border:1px solid #cbd5e1;
@@ -78,7 +92,40 @@
       }
       input[type="number"]:disabled, select:disabled { opacity:0.5; }
       .perception-canvas { border-radius:8px; border:1px solid #e2e8f0; margin-top:8px; display:block; background:#f8fafc; }
+
+      .sim-card .header { margin-bottom:8px; }
+      .sim-card .controls { margin-bottom:6px; align-items:center; }
+      .sim-card .controls label { font-size:0.76rem; gap:4px; }
+      .sim-card .controls input[type="number"] { padding:2px 5px; font-size:0.76rem; }
+      .sim-card .controls input[type="range"] { width:72px; }
+      .sim-comp-grid {
+        display:grid; grid-template-columns:1fr 1fr 1fr; gap:5px; margin-bottom:5px; font-size:0.72rem;
+      }
+      .sim-team-box {
+        border-radius:5px; padding:4px 6px;
+      }
+      .sim-team-box .sim-team-head { font-weight:600; margin-bottom:2px; line-height:1.15; }
+      .sim-team-box .sim-team-row { display:flex; flex-wrap:nowrap; gap:5px; align-items:center; min-width:min-content; }
+      .sim-team-box .sim-team-row label { font-size:0.68rem; color:#475569; white-space:nowrap; }
+      .sim-team-box .sim-team-row input[type="number"] {
+        width:40px; flex-shrink:0; padding:2px 4px; font-size:0.72rem; line-height:1.15;
+      }
+      .sim-team-box .sim-team-total { margin-top:3px; font-size:0.64rem; color:#64748b; line-height:1.2; }
+      .sim-settings-box label {
+        display:flex; align-items:center; justify-content:space-between;
+        font-size:0.68rem; color:#475569; margin-bottom:4px;
+      }
+      .sim-settings-box .sim-settings-inline {
+        display:flex; align-items:center; gap:8px; margin-bottom:4px;
+      }
+      .sim-settings-box .sim-settings-inline label {
+        flex:1 1 0; margin-bottom:0;
+      }
+      .sim-settings-box input[type="number"] { width:64px; }
+      .sim-settings-box .speed-row { display:flex; align-items:center; justify-content:space-between; gap:4px; }
     </style>
+    <script src="https://cdn.jsdelivr.net/npm/three@0.128.0/build/three.min.js"></script>
+    <script src="https://cdn.jsdelivr.net/npm/three@0.128.0/examples/js/controls/OrbitControls.js"></script>
     <script src="https://cdn.socket.io/4.7.5/socket.io.min.js"></script>
     <script src="https://unpkg.com/react@18/umd/react.development.js"></script>
     <script src="https://unpkg.com/react-dom@18/umd/react-dom.development.js"></script>
@@ -88,18 +135,744 @@
     <div id="root"></div>
     <script type="text/babel">
       const { useEffect, useRef, useState } = React;
-      const FIELD = 500.0;
+      const DEFAULT_FIELD_X = 1000.0;
+      const DEFAULT_FIELD_Y = 1000.0;
+      const DEFAULT_FIELD_Z = 400.0;
+      const CAM_RANGE_M = 200;
+      const COMM_RANGE_M = 250;
+      const FIRE_RANGE_M = 150;
+      const FIRE_ELEVATION_HALF_RAD = Math.PI * 10 / 180;
+      const DRONE_TRAIL_STEPS = 45;
+      const DRONE_TRAIL_MOVE_THRESH_M = 0.6;
 
-      function w2c(x, y, c) {
-        return [(x / FIELD) * c.width, c.height - (y / FIELD) * c.height];
+      const REWARD_BREAKDOWN_LABELS = {
+        death: "Death",
+        enemy_kill: "Enemy kills",
+        interceptor_ram_chase: "Ram chase (in sight)",
+        cargo_kill_bonus: "Cargo kill bonus",
+        cargo_progress: "Cargo target progress",
+        blue_energy: "Energy use (blue)",
+        comm_bonus: "Comm mesh",
+        cargo_arrival_success: "Cargo arrival success",
+        on_blue_success_red: "Blue success (red penalty)",
+        convoy_fail_red: "Convoy stopped (blockade)",
+        convoy_fail_blue: "Convoy failed",
+        elimination_win: "Elimination win",
+        search_patrol: "Patrol / search (red armed)",
+        red_chase_blue: "Close on blues (red)",
+      };
+
+      function getFieldXY(state) {
+        const fx = Number(state?.field_size_x);
+        const fy = Number(state?.field_size_y);
+        const fz = Number(state?.field_size_z);
+        return {
+          fx: Number.isFinite(fx) && fx > 0 ? fx : DEFAULT_FIELD_X,
+          fy: Number.isFinite(fy) && fy > 0 ? fy : DEFAULT_FIELD_Y,
+          fz: Number.isFinite(fz) && fz > 0 ? fz : DEFAULT_FIELD_Z,
+        };
+      }
+
+      function w2c(x, y, c, fxy) {
+        const fx = fxy?.fx ?? DEFAULT_FIELD_X;
+        const fy = fxy?.fy ?? DEFAULT_FIELD_Y;
+        return [(x / fx) * c.width, c.height - (y / fy) * c.height];
       }
       function e2c(e, c) {
         const r = c.getBoundingClientRect();
         return [(e.clientX - r.left) * (c.width / r.width), (e.clientY - r.top) * (c.height / r.height)];
       }
 
+      // canvas-device coordinates -> world coordinates (horizontal plane; z from state if needed)
+      function c2w(cx, cy, c, fxy) {
+        const fx = fxy?.fx ?? DEFAULT_FIELD_X;
+        const fy = fxy?.fy ?? DEFAULT_FIELD_Y;
+        return [(cx / c.width) * fx, ((c.height - cy) / c.height) * fy];
+      }
+
+      /** Dispose nested Three.js mesh geometry/materials (for Groups). */
+      function disposeThreeObjectSubtree(root) {
+        root.traverse((node) => {
+          if (node.geometry) node.geometry.dispose();
+          if (node.material) {
+            if (Array.isArray(node.material)) node.material.forEach((m) => m.dispose());
+            else node.material.dispose();
+          }
+        });
+      }
+
+      /** Horizontal heading (rad) from env velocity; team default when nearly still. */
+      function droneHeadingFromVel(velocities, id, team) {
+        const v = velocities[id] || [0, 0, 0];
+        const sp = Math.hypot(Number(v[0]) || 0, Number(v[1]) || 0);
+        if (sp > 0.35) return Math.atan2(Number(v[1]) || 0, Number(v[0]) || 0);
+        return team === "red" ? Math.PI : 0;
+      }
+
+      /**
+       * Top-down quadcopter / sleek fighter glyph. Canvas coords: +x right, +y down; forward draws along +x after rotate(-heading).
+       */
+      function drawDroneGlyph2D(ctx, x, y, headingRad, R, team, variant, opts = {}) {
+        const { dead = false, alpha = 1, isMaster = false } = opts;
+        const dark = team === "blue" ? "#1d4ed8" : "#b91c1c";
+        const strokeCol = isMaster ? "#fbbf24" : dark;
+        const base = team === "blue" ? "#3b82f6" : "#ef4444";
+        const sleek = variant === "interceptor" || variant === "armed_interceptor";
+        ctx.save();
+        ctx.globalAlpha *= alpha;
+        ctx.translate(x, y);
+        ctx.rotate(-headingRad);
+        if (dead) {
+          ctx.fillStyle = "#e2e8f0";
+          ctx.beginPath();
+          ctx.arc(0, 0, R * 0.62, 0, Math.PI * 2);
+          ctx.fill();
+          ctx.strokeStyle = "#94a3b8";
+          ctx.lineWidth = 2;
+          const d = R * 0.55;
+          ctx.beginPath();
+          ctx.moveTo(-d, -d);
+          ctx.lineTo(d, d);
+          ctx.moveTo(d, -d);
+          ctx.lineTo(-d, d);
+          ctx.stroke();
+          ctx.restore();
+          return;
+        }
+        if (sleek) {
+          ctx.fillStyle = base;
+          ctx.beginPath();
+          ctx.moveTo(R * 1.15, 0);
+          ctx.lineTo(R * 0.2, R * 0.62);
+          ctx.lineTo(-R * 0.85, R * 0.35);
+          ctx.lineTo(-R * 0.55, 0);
+          ctx.lineTo(-R * 0.85, -R * 0.35);
+          ctx.lineTo(R * 0.2, -R * 0.62);
+          ctx.closePath();
+          ctx.fill();
+          ctx.strokeStyle = strokeCol;
+          ctx.lineWidth = isMaster ? 3 : 2;
+          ctx.stroke();
+        } else {
+          const arm = R * 0.92;
+          ctx.strokeStyle = strokeCol;
+          ctx.lineWidth = isMaster ? 2.8 : 2.2;
+          ctx.beginPath();
+          ctx.moveTo(-arm, 0);
+          ctx.lineTo(arm, 0);
+          ctx.stroke();
+          ctx.beginPath();
+          ctx.moveTo(0, -arm);
+          ctx.lineTo(0, arm);
+          ctx.stroke();
+          const pr = R * 0.24;
+          for (const [ax, ay] of [
+            [arm, 0],
+            [-arm, 0],
+            [0, arm],
+            [0, -arm],
+          ]) {
+            ctx.fillStyle = "#0f172a";
+            ctx.beginPath();
+            ctx.arc(ax, ay, pr, 0, Math.PI * 2);
+            ctx.fill();
+            ctx.strokeStyle = "#64748b";
+            ctx.lineWidth = 1;
+            ctx.stroke();
+          }
+          ctx.fillStyle = base;
+          ctx.beginPath();
+          ctx.ellipse(0, 0, R * 0.38, R * 0.3, 0, 0, Math.PI * 2);
+          ctx.fill();
+          ctx.strokeStyle = strokeCol;
+          ctx.lineWidth = isMaster ? 3 : 2;
+          ctx.stroke();
+        }
+        ctx.restore();
+      }
+
       /* ---- bullets / explosions visual queue ---- */
       let visualEvents = [];
+
+      /**
+       * Env coords: x,y horizontal (m), z vertical (m). Three.js: Y up, XZ ground plane.
+       * Maps env (ex, ey, ez) -> three (ex, ez, ey).
+       */
+      function createBattlefield3D(mountEl) {
+        const THREE = window.THREE;
+        if (!THREE || typeof THREE.OrbitControls !== "function") return null;
+
+        const scene = new THREE.Scene();
+        scene.background = new THREE.Color(0xf8fafc);
+        scene.fog = new THREE.Fog(0xf8fafc, 1200, 10000);
+
+        const camera = new THREE.PerspectiveCamera(42, 1, 2, 20000);
+        const renderer = new THREE.WebGLRenderer({ antialias: true, alpha: false });
+        renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, 2));
+        renderer.shadowMap.enabled = true;
+        renderer.shadowMap.type = THREE.PCFSoftShadowMap;
+        mountEl.appendChild(renderer.domElement);
+
+        const controls = new THREE.OrbitControls(camera, renderer.domElement);
+        controls.enableDamping = true;
+        controls.dampingFactor = 0.08;
+        controls.minDistance = 120;
+        controls.maxDistance = 12000;
+        controls.maxPolarAngle = Math.PI * 0.495;
+
+        const hemi = new THREE.HemisphereLight(0xffffff, 0xe2e8f0, 0.95);
+        scene.add(hemi);
+        const dir = new THREE.DirectionalLight(0xffffff, 0.55);
+        dir.position.set(400, 1200, 600);
+        dir.castShadow = true;
+        dir.shadow.mapSize.set(1024, 1024);
+        dir.shadow.camera.near = 200;
+        dir.shadow.camera.far = 5000;
+        dir.shadow.camera.left = dir.shadow.camera.bottom = -2000;
+        dir.shadow.camera.right = dir.shadow.camera.top = 2000;
+        scene.add(dir);
+
+        const root = new THREE.Group();
+        scene.add(root);
+
+        const droneGroup = new THREE.Group();
+        root.add(droneGroup);
+        const wreckGroup = new THREE.Group();
+        root.add(wreckGroup);
+        const fireRangeGroup = new THREE.Group();
+        root.add(fireRangeGroup);
+        const bulletGroup = new THREE.Group();
+        root.add(bulletGroup);
+        const targetGroup = new THREE.Group();
+        root.add(targetGroup);
+        const trailGroup = new THREE.Group();
+        root.add(trailGroup);
+        const linkGroup = new THREE.Group();
+        root.add(linkGroup);
+        const linkMat = new THREE.LineBasicMaterial({
+          color: 0x94a3b8,
+          transparent: true,
+          opacity: 0.35,
+        });
+        const arenaGroup = new THREE.Group();
+        root.add(arenaGroup);
+
+        let lastDims = { fx: 0, fy: 0, fz: 0 };
+        let cameraPlaced = false;
+        let lastEventStep = -1;
+        const activeBullets = [];
+        const droneMeshes = {};
+        const droneTrails = {};
+        const wreckMarkers = {};
+        const fireRangeMeshes = {};
+        const TRAIL_MAX_POINTS_3D = 45;
+        const TRAIL_MOVE_THRESH_3D = 1.1;
+
+        function envToThree(ex, ey, ez) {
+          const z = ez == null ? 0 : ez;
+          return new THREE.Vector3(ex, z, ey);
+        }
+
+        function rebuildArena(fx, fy, fz) {
+          while (arenaGroup.children.length) arenaGroup.remove(arenaGroup.children[0]);
+          const edges = new THREE.EdgesGeometry(new THREE.BoxGeometry(fx, fz, fy));
+          const mat = new THREE.LineBasicMaterial({ color: 0x94a3b8, transparent: true, opacity: 0.78 });
+          const box = new THREE.LineSegments(edges, mat);
+          box.position.set(fx / 2, fz / 2, fy / 2);
+          arenaGroup.add(box);
+
+          const grid = new THREE.GridHelper(Math.max(fx, fy), Math.ceil(Math.max(fx, fy) / 100), 0x94a3b8, 0xcbd5e1);
+          grid.position.set(fx / 2, 0.01, fy / 2);
+          grid.scale.set(1, 1, 1);
+          arenaGroup.add(grid);
+
+          const floor = new THREE.Mesh(
+            new THREE.PlaneGeometry(fx, fy),
+            new THREE.MeshStandardMaterial({
+              color: 0xf1f5f9,
+              metalness: 0.06,
+              roughness: 0.96,
+              side: THREE.DoubleSide,
+            }),
+          );
+          floor.rotation.x = -Math.PI / 2;
+          floor.position.set(fx / 2, 0, fy / 2);
+          floor.receiveShadow = true;
+          arenaGroup.add(floor);
+
+          // Arena wall surfaces with border-only "panel" feel.
+          const wallMat = new THREE.MeshStandardMaterial({
+            color: 0xe2e8f0,
+            metalness: 0.08,
+            roughness: 0.9,
+            transparent: true,
+            opacity: 0.14,
+            side: THREE.DoubleSide,
+          });
+          const wallEdgeMat = new THREE.LineBasicMaterial({
+            color: 0x64748b,
+            transparent: true,
+            opacity: 0.45,
+          });
+          const makeWall = (w, h, x, y, z, ry = 0) => {
+            const panel = new THREE.Mesh(new THREE.PlaneGeometry(w, h), wallMat);
+            panel.position.set(x, y, z);
+            panel.rotation.y = ry;
+            panel.receiveShadow = true;
+            arenaGroup.add(panel);
+            const edge = new THREE.LineSegments(
+              new THREE.EdgesGeometry(new THREE.PlaneGeometry(w, h)),
+              wallEdgeMat,
+            );
+            edge.position.copy(panel.position);
+            edge.rotation.copy(panel.rotation);
+            arenaGroup.add(edge);
+          };
+          makeWall(fx, fz, fx / 2, fz / 2, 0);
+          makeWall(fx, fz, fx / 2, fz / 2, fy);
+          makeWall(fy, fz, 0, fz / 2, fy / 2, Math.PI / 2);
+          makeWall(fy, fz, fx, fz / 2, fy / 2, Math.PI / 2);
+        }
+
+        /** Low-poly quadcopter-style figure; local +Z is forward (nose). */
+        function makeDroneFigure(team) {
+          const group = new THREE.Group();
+          const bodyCol = team === "blue" ? 0x2563eb : 0xdc2626;
+          const accentCol = team === "blue" ? 0x60a5fa : 0xf87171;
+          const dark = 0x0f172a;
+          const bodyMat = new THREE.MeshStandardMaterial({
+            color: bodyCol,
+            metalness: 0.35,
+            roughness: 0.45,
+          });
+          const wingMat = new THREE.MeshStandardMaterial({
+            color: accentCol,
+            metalness: 0.28,
+            roughness: 0.48,
+          });
+          const propMat = new THREE.MeshStandardMaterial({
+            color: dark,
+            metalness: 0.45,
+            roughness: 0.42,
+          });
+
+          const fuselage = new THREE.Mesh(new THREE.BoxGeometry(3.2, 2.4, 11), bodyMat);
+          fuselage.castShadow = true;
+          fuselage.receiveShadow = true;
+          group.add(fuselage);
+
+          const wings = new THREE.Mesh(new THREE.BoxGeometry(15, 0.55, 4.2), wingMat);
+          wings.position.set(0, 0.2, -0.8);
+          wings.castShadow = true;
+          wings.receiveShadow = true;
+          group.add(wings);
+
+          const nose = new THREE.Mesh(new THREE.SphereGeometry(2, 10, 8), bodyMat);
+          nose.position.set(0, 0, 6.2);
+          nose.castShadow = true;
+          group.add(nose);
+
+          const tail = new THREE.Mesh(new THREE.BoxGeometry(0.45, 3.2, 2.4), wingMat);
+          tail.position.set(0, 1.1, -5.2);
+          tail.castShadow = true;
+          group.add(tail);
+
+          const boomY = 1.35;
+          const boomZ = 0.4;
+          const b1 = new THREE.Mesh(new THREE.CylinderGeometry(0.35, 0.35, 13.5, 8), propMat);
+          b1.rotation.z = Math.PI / 2;
+          b1.position.set(0, boomY, boomZ);
+          b1.castShadow = true;
+          group.add(b1);
+          const b2 = new THREE.Mesh(new THREE.CylinderGeometry(0.35, 0.35, 13.5, 8), propMat);
+          b2.rotation.x = Math.PI / 2;
+          b2.position.set(0, boomY, boomZ);
+          b2.castShadow = true;
+          group.add(b2);
+
+          const motorPts = [
+            [6.2, boomY, boomZ],
+            [-6.2, boomY, boomZ],
+            [0, boomY, 6.6],
+            [0, boomY, -5.8],
+          ];
+          motorPts.forEach(([px, py, pz]) => {
+            const ring = new THREE.Mesh(new THREE.TorusGeometry(1.35, 0.12, 6, 16), propMat);
+            ring.position.set(px, py, pz);
+            ring.rotation.x = Math.PI / 2;
+            ring.castShadow = true;
+            group.add(ring);
+          });
+
+          group.userData.lastDir = new THREE.Vector3(team === "red" ? -1 : 1, 0, 0);
+          return group;
+        }
+
+        function makeWreckMarker(team) {
+          const color = team === "blue" ? 0x60a5fa : 0xf87171;
+          const mat = new THREE.LineBasicMaterial({ color, transparent: true, opacity: 0.95 });
+          const sz = 10;
+          const points = [
+            new THREE.Vector3(-sz, 0, -sz),
+            new THREE.Vector3(sz, 0, sz),
+            new THREE.Vector3(-sz, 0, sz),
+            new THREE.Vector3(sz, 0, -sz),
+          ];
+          const geo = new THREE.BufferGeometry().setFromPoints(points);
+          const x = new THREE.LineSegments(geo, mat);
+          x.userData.isWreck = true;
+          return x;
+        }
+
+        let rafId = 0;
+        let animAlive = true;
+        const tick = () => {
+          if (!animAlive) return;
+          const now = performance.now();
+          for (let i = activeBullets.length - 1; i >= 0; i--) {
+            const b = activeBullets[i];
+            const age = now - b.t0;
+            if (age >= b.dur) {
+              if (b.line.parent === bulletGroup) bulletGroup.remove(b.line);
+              if (b.line.geometry) b.line.geometry.dispose();
+              if (b.line.material) b.line.material.dispose();
+              activeBullets.splice(i, 1);
+              continue;
+            }
+            const alpha = Math.max(0, 1 - age / b.dur);
+            b.line.material.opacity = 0.2 + alpha * 0.75;
+          }
+          controls.update();
+          renderer.render(scene, camera);
+          rafId = requestAnimationFrame(tick);
+        };
+        rafId = requestAnimationFrame(tick);
+
+        function resetTrails() {
+          Object.values(droneTrails).forEach((tr) => {
+            if (!tr) return;
+            tr.pts = [];
+            tr.last = null;
+            if (tr.line?.geometry) tr.line.geometry.setFromPoints([]);
+          });
+        }
+
+        function sync(state) {
+          if (!state || !state.positions) return;
+          const { fx, fy, fz } = getFieldXY(state);
+          if (fx !== lastDims.fx || fy !== lastDims.fy || fz !== lastDims.fz) {
+            lastDims = { fx, fy, fz };
+            rebuildArena(fx, fy, fz);
+            resetTrails();
+            cameraPlaced = false;
+          }
+
+          const center = envToThree(fx / 2, fy / 2, fz / 2);
+          controls.target.copy(center);
+
+          if (!cameraPlaced) {
+            camera.position.set(fx * 0.85, fz * 1.35, fy * 1.1);
+            camera.lookAt(center);
+            controls.update();
+            cameraPlaced = true;
+          }
+
+          const alive = state.alive || {};
+          const teams = state.teams || {};
+          const seen = new Set();
+
+          if (state.step !== lastEventStep) {
+            lastEventStep = state.step;
+            const pos = state.positions || {};
+            (state.events || []).forEach((ev) => {
+              if (ev.type !== "fire") return;
+              const fp = pos[ev.from];
+              if (!fp || fp.length < 2) return;
+              let tp = null;
+              if (ev.aim && Array.isArray(ev.aim) && ev.aim.length >= 2) tp = ev.aim;
+              else if (ev.to && pos[ev.to] && pos[ev.to].length >= 2) tp = pos[ev.to];
+              if (!tp) return;
+              const a = envToThree(Number(fp[0]), Number(fp[1]), fp.length > 2 ? Number(fp[2]) : 0);
+              const b = envToThree(Number(tp[0]), Number(tp[1]), tp.length > 2 ? Number(tp[2]) : 0);
+              const line = new THREE.Line(
+                new THREE.BufferGeometry().setFromPoints([a, b]),
+                new THREE.LineBasicMaterial({
+                  color: 0xf97316,
+                  transparent: true,
+                  opacity: 0.95,
+                }),
+              );
+              bulletGroup.add(line);
+              activeBullets.push({ line, t0: performance.now(), dur: 700 });
+            });
+          }
+
+          Object.entries(state.positions).forEach(([id, pos]) => {
+            if (!pos || pos.length < 2) return;
+            const ex = Number(pos[0]) || 0;
+            const ey = Number(pos[1]) || 0;
+            const ez = pos.length > 2 ? Number(pos[2]) || 0 : 0;
+            seen.add(id);
+            let mesh = droneMeshes[id];
+            if (!mesh) {
+              mesh = makeDroneFigure(teams[id] || "blue");
+              droneMeshes[id] = mesh;
+              droneGroup.add(mesh);
+            }
+            const isAlive = alive[id] !== false;
+            mesh.visible = isAlive;
+            const curPos3 = envToThree(ex, ey, ez);
+            mesh.position.copy(curPos3);
+            const vArr = state.velocities && state.velocities[id];
+            let vx = 0;
+            let vy = 0;
+            let vz = 0;
+            if (vArr && vArr.length) {
+              vx = Number(vArr[0]) || 0;
+              vy = Number(vArr[1]) || 0;
+              vz = vArr.length > 2 ? Number(vArr[2]) || 0 : 0;
+            }
+            // Keep drone attitude stable: yaw-only turning from horizontal heading.
+            const hspd = Math.hypot(vx, vy);
+            if (!Number.isFinite(mesh.userData.lastYaw)) {
+              mesh.userData.lastYaw = (teams[id] || "blue") === "red" ? -Math.PI / 2 : Math.PI / 2;
+            }
+            if (hspd > 0.35) {
+              // env heading: atan2(vy, vx) where 0 = +X; model nose points +Z.
+              mesh.userData.lastYaw = Math.atan2(vy, vx) - Math.PI / 2;
+            }
+            mesh.rotation.set(0, mesh.userData.lastYaw, 0);
+
+            // 3D trajectory line for scripted blue cargo drones.
+            const dtype = state.drone_types?.[id] || "armed";
+            const showCargoTrail = (teams[id] || "blue") === "blue" && dtype === "cargo";
+            let tr = droneTrails[id];
+            if (!showCargoTrail) {
+              if (tr) {
+                if (tr.line.geometry) tr.line.geometry.dispose();
+                if (tr.line.material) tr.line.material.dispose();
+                trailGroup.remove(tr.line);
+                delete droneTrails[id];
+                tr = null;
+              }
+            } else {
+              if (!tr) {
+                const mat = new THREE.LineBasicMaterial({
+                  color: 0x2563eb,
+                  transparent: true,
+                  opacity: 0.88,
+                });
+                tr = {
+                  pts: [],
+                  line: new THREE.Line(new THREE.BufferGeometry(), mat),
+                  last: null,
+                };
+                droneTrails[id] = tr;
+                trailGroup.add(tr.line);
+              }
+              tr.line.visible = isAlive;
+              if (isAlive) {
+                const moved =
+                  !tr.last || curPos3.distanceTo(tr.last) >= TRAIL_MOVE_THRESH_3D;
+                if (moved) {
+                  tr.pts.push(curPos3.clone());
+                  if (tr.pts.length > TRAIL_MAX_POINTS_3D) tr.pts.shift();
+                  tr.last = curPos3.clone();
+                  tr.line.geometry.setFromPoints(tr.pts);
+                }
+              }
+            }
+
+            let wreck = wreckMarkers[id];
+            if (!wreck) {
+              wreck = makeWreckMarker(teams[id] || "blue");
+              wreckMarkers[id] = wreck;
+              wreckGroup.add(wreck);
+            }
+            wreck.visible = !isAlive;
+            wreck.position.copy(envToThree(ex, ey, 0.6));
+          });
+
+          Object.keys(droneMeshes).forEach((id) => {
+            if (!seen.has(id)) {
+              disposeThreeObjectSubtree(droneMeshes[id]);
+              droneGroup.remove(droneMeshes[id]);
+              delete droneMeshes[id];
+              if (wreckMarkers[id]) {
+                disposeThreeObjectSubtree(wreckMarkers[id]);
+                wreckGroup.remove(wreckMarkers[id]);
+                delete wreckMarkers[id];
+              }
+              if (fireRangeMeshes[id]) {
+                disposeThreeObjectSubtree(fireRangeMeshes[id]);
+                fireRangeGroup.remove(fireRangeMeshes[id]);
+                delete fireRangeMeshes[id];
+              }
+              if (droneTrails[id]) {
+                if (droneTrails[id].line.geometry) droneTrails[id].line.geometry.dispose();
+                if (droneTrails[id].line.material) droneTrails[id].line.material.dispose();
+                trailGroup.remove(droneTrails[id].line);
+                delete droneTrails[id];
+              }
+            }
+          });
+
+          // 3D firing envelopes: horizontal elevation band (not full sphere).
+          Object.entries(state.positions).forEach(([id, pos]) => {
+            if (!pos || pos.length < 2) return;
+            if (alive[id] === false) {
+              if (fireRangeMeshes[id]) fireRangeMeshes[id].visible = false;
+              return;
+            }
+            const dtype = state.drone_types?.[id] || "armed";
+            const hasGun = dtype === "armed" || dtype === "armed_interceptor";
+            if (!hasGun) {
+              if (fireRangeMeshes[id]) fireRangeMeshes[id].visible = false;
+              return;
+            }
+            const team = teams[id] || "blue";
+            let fr = fireRangeMeshes[id];
+            if (!fr) {
+              const r = Math.max(1, Number(state.fire_range) || FIRE_RANGE_M);
+              const bandHalfH = Math.max(0.75, r * Math.tan(FIRE_ELEVATION_HALF_RAD));
+              const shellMat = new THREE.MeshBasicMaterial({
+                color: team === "blue" ? 0x3b82f6 : 0xef4444,
+                transparent: true,
+                opacity: 0.1,
+                side: THREE.DoubleSide,
+                depthWrite: false,
+              });
+              const shell = new THREE.Mesh(new THREE.CylinderGeometry(r, r, bandHalfH * 2, 48, 1, false), shellMat);
+              const edgeMat = new THREE.LineBasicMaterial({
+                color: team === "blue" ? 0x60a5fa : 0xf87171,
+                transparent: true,
+                opacity: 0.36,
+              });
+              const topRing = new THREE.Line(
+                new THREE.BufferGeometry().setFromPoints(
+                  Array.from({ length: 65 }, (_, i) => {
+                    const a = (i / 64) * Math.PI * 2;
+                    return new THREE.Vector3(Math.cos(a) * r, bandHalfH, Math.sin(a) * r);
+                  }),
+                ),
+                edgeMat,
+              );
+              const botRing = new THREE.Line(
+                new THREE.BufferGeometry().setFromPoints(
+                  Array.from({ length: 65 }, (_, i) => {
+                    const a = (i / 64) * Math.PI * 2;
+                    return new THREE.Vector3(Math.cos(a) * r, -bandHalfH, Math.sin(a) * r);
+                  }),
+                ),
+                edgeMat,
+              );
+              fr = new THREE.Group();
+              fr.add(shell);
+              fr.add(topRing);
+              fr.add(botRing);
+              fr.userData.radius = r;
+              fireRangeMeshes[id] = fr;
+              fireRangeGroup.add(fr);
+            }
+            const ex = Number(pos[0]) || 0;
+            const ey = Number(pos[1]) || 0;
+            const ez = pos.length > 2 ? Number(pos[2]) || 0 : 0;
+            fr.visible = true;
+            fr.position.copy(envToThree(ex, ey, ez));
+          });
+
+          while (targetGroup.children.length) {
+            const ch = targetGroup.children[0];
+            ch.geometry.dispose();
+            ch.material.dispose();
+            targetGroup.remove(ch);
+          }
+          const vizTargets = state.viz_targets;
+          const rad = Math.max(4, Number(state.viz_flag_target_radius) || 40);
+          if (Array.isArray(vizTargets) && vizTargets.length) {
+            vizTargets.forEach((t, i) => {
+              const p = t.position;
+              if (!p || p.length < 2) return;
+              const cx = Number(p[0]) || 0;
+              const cy = Number(p[1]) || 0;
+              const cg = new THREE.CylinderGeometry(rad, rad, fz, 28, 1, false);
+              const cm = new THREE.MeshStandardMaterial({
+                color: [0x22c55e, 0x3b82f6, 0xeab308, 0xa855f7][i % 4],
+                metalness: 0.1,
+                roughness: 0.65,
+                transparent: true,
+                opacity: 0.22,
+                side: THREE.DoubleSide,
+              });
+              const cyl = new THREE.Mesh(cg, cm);
+              cyl.position.copy(envToThree(cx, cy, fz / 2));
+              cyl.castShadow = false;
+              cyl.receiveShadow = true;
+              targetGroup.add(cyl);
+              const ring = new THREE.Mesh(
+                new THREE.RingGeometry(rad - 0.4, rad + 0.4, 48),
+                new THREE.MeshBasicMaterial({ color: 0xffffff, transparent: true, opacity: 0.5, side: THREE.DoubleSide }),
+              );
+              ring.rotation.x = -Math.PI / 2;
+              ring.position.set(cx, 0.05, cy);
+              targetGroup.add(ring);
+            });
+          }
+
+          while (linkGroup.children.length) {
+            const ch = linkGroup.children[0];
+            if (ch.geometry) ch.geometry.dispose();
+            linkGroup.remove(ch);
+          }
+          (state.connections || []).forEach((c) => {
+            const pa = state.positions[c.a];
+            const pb = state.positions[c.b];
+            if (!pa || !pb || pa.length < 2 || pb.length < 2) return;
+            const a = envToThree(Number(pa[0]), Number(pa[1]), pa.length > 2 ? Number(pa[2]) : 0);
+            const b = envToThree(Number(pb[0]), Number(pb[1]), pb.length > 2 ? Number(pb[2]) : 0);
+            const geo = new THREE.BufferGeometry().setFromPoints([a, b]);
+            linkGroup.add(new THREE.Line(geo, linkMat));
+          });
+        }
+
+        function resize(w, h) {
+          if (w <= 0 || h <= 0) return;
+          renderer.setSize(w, h, false);
+          camera.aspect = w / h;
+          camera.updateProjectionMatrix();
+        }
+
+        function dispose() {
+          animAlive = false;
+          cancelAnimationFrame(rafId);
+          controls.dispose();
+          const disposeGroup = (g) => {
+            while (g.children.length) {
+              const ch = g.children[0];
+              disposeThreeObjectSubtree(ch);
+              g.remove(ch);
+            }
+          };
+          disposeGroup(linkGroup);
+          linkMat.dispose();
+          disposeGroup(targetGroup);
+          disposeGroup(trailGroup);
+          disposeGroup(droneGroup);
+          disposeGroup(wreckGroup);
+          disposeGroup(fireRangeGroup);
+          disposeGroup(bulletGroup);
+          disposeGroup(arenaGroup);
+          Object.keys(droneMeshes).forEach((k) => delete droneMeshes[k]);
+          Object.keys(wreckMarkers).forEach((k) => delete wreckMarkers[k]);
+          Object.keys(fireRangeMeshes).forEach((k) => delete fireRangeMeshes[k]);
+          Object.keys(droneTrails).forEach((k) => delete droneTrails[k]);
+          activeBullets.splice(0, activeBullets.length);
+          renderer.dispose();
+          if (renderer.domElement.parentNode === mountEl) mountEl.removeChild(renderer.domElement);
+        }
+
+        return { sync, resize, dispose, renderer, resetTrails };
+      }
 
       function drawPerception(canvas, droneId, state) {
         if (!canvas || !state?.positions || !droneId) return;
@@ -110,51 +883,131 @@
 
         const myPos = state.positions[droneId];
         if (!myPos) return;
+        const fxy = getFieldXY(state);
+        const fScale = Math.max(fxy.fx, fxy.fy);
         const myTeam = state.teams?.[droneId] || "blue";
-        const camRange = 100;
-        const mapRange = camRange * 1.3;
+        const dtype = state.drone_types?.[droneId] || "";
+        const camRange = CAM_RANGE_M;
+        const commRangeM = COMM_RANGE_M;
+        // Full field — same projection as main arena.
+        const toC = (wx, wy) => w2c(wx, wy, canvas, fxy);
 
-        const toC = (wx, wy) => {
-          const rx = (wx - myPos[0]) / mapRange;
-          const ry = (wy - myPos[1]) / mapRange;
-          return [S/2 + rx * S/2, S/2 - ry * S/2];
-        };
-
-        // camera range circle
-        const cr = (camRange / mapRange) * S/2;
-        ctx.beginPath(); ctx.arc(S/2, S/2, cr, 0, Math.PI*2);
-        ctx.fillStyle = "rgba(148,163,184,0.08)"; ctx.fill();
-        ctx.strokeStyle = "rgba(100,116,139,0.3)"; ctx.lineWidth = 1;
-        ctx.setLineDash([4,3]); ctx.stroke(); ctx.setLineDash([]);
-
-        // range label
-        ctx.font = "10px system-ui"; ctx.fillStyle = "#94a3b8";
-        ctx.textAlign = "center"; ctx.textBaseline = "bottom";
-        ctx.fillText("100m", S/2, S/2 - cr - 3);
-
-        // crosshair
+        // Light grid (100 m) for scale
         ctx.strokeStyle = "rgba(148,163,184,0.2)"; ctx.lineWidth = 0.5;
-        ctx.beginPath(); ctx.moveTo(S/2,4); ctx.lineTo(S/2,S-4); ctx.stroke();
-        ctx.beginPath(); ctx.moveTo(4,S/2); ctx.lineTo(S-4,S/2); ctx.stroke();
+        for (let m = 0; m <= fxy.fx; m += 100) {
+          const [gx0, gy0] = w2c(m, 0, canvas, fxy), [gx1, gy1] = w2c(m, fxy.fy, canvas, fxy);
+          ctx.beginPath(); ctx.moveTo(gx0, gy0); ctx.lineTo(gx1, gy1); ctx.stroke();
+        }
+        for (let m = 0; m <= fxy.fy; m += 100) {
+          const [hx0, hy0] = w2c(0, m, canvas, fxy), [hx1, hy1] = w2c(fxy.fx, m, canvas, fxy);
+          ctx.beginPath(); ctx.moveTo(hx0, hy0); ctx.lineTo(hx1, hy1); ctx.stroke();
+        }
 
-        // friendly drones
+        const perc = state.perception?.[droneId] || {};
+        const defTr = Math.max(1, Number(state.viz_flag_target_radius) || 40);
+        // Blue cargo: assigned objective only.
+        if (
+          myTeam === "blue" &&
+          dtype === "cargo" &&
+          perc.flag_position &&
+          Array.isArray(perc.flag_position) &&
+          perc.flag_position.length >= 2
+        ) {
+          const [fx, fy] = toC(perc.flag_position[0], perc.flag_position[1]);
+          const tr = (Math.max(1, Number(perc.flag_target_radius) || defTr) / fScale) * S;
+          ctx.beginPath(); ctx.arc(fx, fy, tr, 0, Math.PI * 2);
+          ctx.fillStyle = "rgba(34,197,94,0.12)"; ctx.fill();
+          ctx.strokeStyle = "rgba(22,163,74,0.55)"; ctx.lineWidth = 1;
+          ctx.setLineDash([3, 3]); ctx.stroke(); ctx.setLineDash([]);
+        }
+        // Red: omniscient view of every objective (matches training obs).
+        if (myTeam === "red" && Array.isArray(perc.objectives)) {
+          const hues = ["rgba(34,197,94,0.10)", "rgba(59,130,246,0.10)", "rgba(234,179,8,0.10)", "rgba(168,85,247,0.10)"];
+          const strokes = ["rgba(22,163,74,0.65)", "rgba(37,99,235,0.65)", "rgba(202,138,4,0.65)", "rgba(124,58,237,0.65)"];
+          perc.objectives.forEach((op, idx) => {
+            if (!op || op.length < 2) return;
+            const [fx, fy] = toC(op[0], op[1]);
+            const tr = (defTr / fScale) * S;
+            const fi = idx % hues.length;
+            ctx.beginPath(); ctx.arc(fx, fy, tr, 0, Math.PI * 2);
+            ctx.fillStyle = hues[fi]; ctx.fill();
+            ctx.strokeStyle = strokes[fi]; ctx.lineWidth = 1;
+            ctx.setLineDash([3, 3]); ctx.stroke(); ctx.setLineDash([]);
+            ctx.font = "bold 8px system-ui"; ctx.fillStyle = strokes[fi];
+            ctx.textAlign = "center"; ctx.textBaseline = "bottom";
+            ctx.fillText(String(idx), fx, fy - tr - 2);
+          });
+        }
+
+        const [sx, sy] = toC(myPos[0], myPos[1]);
+
+        // Camera range (blues only; reds use global sensing in the env).
+        if (myTeam === "blue") {
+          const cr = (camRange / fScale) * S;
+          ctx.beginPath(); ctx.arc(sx, sy, cr, 0, Math.PI*2);
+          ctx.fillStyle = "rgba(148,163,184,0.08)"; ctx.fill();
+          ctx.strokeStyle = "rgba(100,116,139,0.35)"; ctx.lineWidth = 1;
+          ctx.setLineDash([4,3]); ctx.stroke(); ctx.setLineDash([]);
+          ctx.font = "10px system-ui"; ctx.fillStyle = "#94a3b8";
+          ctx.textAlign = "center"; ctx.textBaseline = "bottom";
+          ctx.fillText(`${camRange}m`, sx, sy - cr - 3);
+        }
+
+        // Firing range — armed / armed_interceptor only, matches main arena.
+        const hasGun = dtype === "armed" || dtype === "armed_interceptor";
+        const fireRangeM = FIRE_RANGE_M;
+        if (hasGun) {
+          const fr = (fireRangeM / fScale) * S;
+          ctx.beginPath(); ctx.arc(sx, sy, fr, 0, Math.PI * 2);
+          ctx.fillStyle = myTeam === "blue" ? "rgba(59,130,246,0.10)" : "rgba(239,68,68,0.10)";
+          ctx.fill();
+          ctx.beginPath(); ctx.arc(sx, sy, fr, 0, Math.PI * 2);
+          ctx.setLineDash([4, 4]);
+          ctx.strokeStyle = myTeam === "blue" ? "rgba(59,130,246,0.65)" : "rgba(239,68,68,0.65)";
+          ctx.lineWidth = 1.25;
+          ctx.stroke();
+          ctx.setLineDash([]);
+          ctx.font = "9px system-ui"; ctx.fillStyle = "#64748b";
+          ctx.textAlign = "left"; ctx.textBaseline = "middle";
+          ctx.fillText(`${fireRangeM}m`, sx + fr + 3, sy);
+        }
+
+        // Crosshair on self (world position on full-field map)
+        ctx.strokeStyle = "rgba(148,163,184,0.25)"; ctx.lineWidth = 0.5;
+        ctx.beginPath(); ctx.moveTo(sx, 4); ctx.lineTo(sx, S - 4); ctx.stroke();
+        ctx.beginPath(); ctx.moveTo(4, sy); ctx.lineTo(S - 4, sy); ctx.stroke();
+
+        // friendly drones: live within comm range, or last-known (stale) like enemies
         const positions = state.positions || {};
         const teams = state.teams || {};
         const alive = state.alive || {};
         const is_master = state.is_master || {};
-
+        const velocities = state.velocities || {};
+        const drone_types_map = state.drone_types || {};
+        const commVisibleFriend = new Set();
         Object.entries(positions).forEach(([id, pos]) => {
           if (id === droneId || !(alive[id] ?? true)) return;
           if (teams[id] !== myTeam) return;
+          const dx = pos[0] - myPos[0], dy = pos[1] - myPos[1];
+          if (Math.hypot(dx, dy) <= commRangeM) commVisibleFriend.add(id);
+        });
+        const knownFriendlies = perc.known_friendlies || {};
+        const friendDrawIds = new Set([...Object.keys(knownFriendlies)]);
+        commVisibleFriend.forEach((id) => friendDrawIds.add(id));
+        friendDrawIds.forEach((id) => {
+          if (id === droneId || !(alive[id] ?? true)) return;
+          if (teams[id] !== myTeam) return;
+          const isLive = commVisibleFriend.has(id);
+          const pos = isLive ? positions[id] : knownFriendlies[id];
+          if (!pos || pos.length < 2) return;
           const [cx, cy] = toC(pos[0], pos[1]);
-          if (cx < -10 || cx > S+10 || cy < -10 || cy > S+10) return;
-          const col = myTeam === "blue" ? "#3b82f6" : "#ef4444";
-          ctx.fillStyle = col;
-          ctx.beginPath(); ctx.arc(cx, cy, 5, 0, Math.PI*2); ctx.fill();
-          if (is_master[id]) {
-            ctx.strokeStyle = "#d97706"; ctx.lineWidth = 2;
-            ctx.beginPath(); ctx.arc(cx, cy, 7, 0, Math.PI*2); ctx.stroke();
-          }
+          if (cx < -8 || cx > S + 8 || cy < -8 || cy > S + 8) return;
+          const td = drone_types_map[id] || "armed";
+          const h = droneHeadingFromVel(velocities, id, teams[id] || myTeam);
+          drawDroneGlyph2D(ctx, cx, cy, h, 5.2, teams[id] || myTeam, td, {
+            isMaster: is_master[id],
+            alpha: isLive ? 1 : 0.42,
+          });
           const lbl = id.replace(/^(blue|red)_/, "");
           ctx.font = "bold 8px system-ui"; ctx.textAlign = "center"; ctx.textBaseline = "middle";
           ctx.fillStyle = "#fff";
@@ -162,85 +1015,82 @@
         });
 
         // known enemies (from perception data)
-        const perc = state.perception?.[droneId];
-        const cameraVisible = new Set(perc?.camera_visible || []);
-        const knownEnemies = perc?.known_enemies || {};
+        const cameraVisible = new Set(perc.camera_visible || []);
+        const knownEnemies = perc.known_enemies || {};
         Object.entries(knownEnemies).forEach(([eid, epos]) => {
           const [cx, cy] = toC(epos[0], epos[1]);
-          if (cx < -10 || cx > S+10 || cy < -10 || cy > S+10) return;
+          if (cx < -8 || cx > S + 8 || cy < -8 || cy > S + 8) return;
           const isLive = cameraVisible.has(eid);
           const enemyTeam = teams[eid] || (myTeam === "blue" ? "red" : "blue");
-          const col = enemyTeam === "blue" ? "#2563eb" : "#dc2626";
-          ctx.globalAlpha = isLive ? 1.0 : 0.4;
-          ctx.fillStyle = col;
-          ctx.beginPath(); ctx.arc(cx, cy, 5, 0, Math.PI*2); ctx.fill();
-          if (is_master[eid]) {
-            ctx.strokeStyle = "#d97706"; ctx.lineWidth = 2;
-            ctx.beginPath(); ctx.arc(cx, cy, 7, 0, Math.PI*2); ctx.stroke();
-          }
+          const td = drone_types_map[eid] || "armed";
+          const h = droneHeadingFromVel(velocities, eid, enemyTeam);
+          drawDroneGlyph2D(ctx, cx, cy, h, 5.2, enemyTeam, td, {
+            isMaster: is_master[eid],
+            alpha: isLive ? 1 : 0.42,
+          });
           const lbl = eid.replace(/^(blue|red)_/, "");
           ctx.font = "bold 8px system-ui"; ctx.textAlign = "center"; ctx.textBaseline = "middle";
           ctx.fillStyle = "#fff";
           ctx.fillText(lbl, cx, cy);
-          ctx.globalAlpha = 1.0;
         });
 
-        // self (center)
-        const selfCol = myTeam === "blue" ? "#1d4ed8" : "#b91c1c";
-        ctx.fillStyle = selfCol;
-        ctx.beginPath(); ctx.arc(S/2, S/2, 7, 0, Math.PI*2); ctx.fill();
-        ctx.strokeStyle = "#0f172a"; ctx.lineWidth = 2;
-        ctx.beginPath(); ctx.arc(S/2, S/2, 7, 0, Math.PI*2); ctx.stroke();
-        if (is_master[droneId]) {
-          ctx.strokeStyle = "#d97706"; ctx.lineWidth = 2;
-          ctx.beginPath(); ctx.arc(S/2, S/2, 10, 0, Math.PI*2); ctx.stroke();
-        }
+        // self (at true world position on full-field map)
+        const selfDtype = drone_types_map[droneId] || dtype || "armed";
+        const hSelf = droneHeadingFromVel(velocities, droneId, myTeam);
+        drawDroneGlyph2D(ctx, sx, sy, hSelf, 6.5, myTeam, selfDtype, { isMaster: is_master[droneId] });
 
         // legend
         ctx.font = "9px system-ui"; ctx.textAlign = "left"; ctx.fillStyle = "#64748b";
-        ctx.fillText("● Live  ○ Stale", 6, S - 6);
+        ctx.fillText(`${fxy.fx}×${fxy.fy}m (z ${fxy.fz}m) · solid = live, faded = stale`, 6, S - 6);
       }
 
-      function drawState(state, canvas, trail) {
+      function drawState(state, canvas, trail, drawOpts = {}) {
         if (!canvas || !state?.positions) return;
         const ctx = canvas.getContext("2d");
         const W = canvas.width, H = canvas.height;
+        const fxy = getFieldXY(state);
+        const fScale = Math.max(fxy.fx, fxy.fy);
         ctx.fillStyle = "#f8fafc";
         ctx.fillRect(0, 0, W, H);
 
-        // grid
+        // grid: 100 m fine; bold at 250 m on interior only (4 bands, max 4 major divisions — no 5th line on edges)
         ctx.strokeStyle = "rgba(148,163,184,0.25)"; ctx.lineWidth = 0.5;
-        for (let m = 0; m <= FIELD; m += 50) {
-          const [x0,y0] = w2c(m,0,canvas), [x1,y1] = w2c(m,FIELD,canvas);
+        for (let m = 0; m <= fxy.fx; m += 100) {
+          const [x0,y0] = w2c(m,0,canvas,fxy), [x1,y1] = w2c(m,fxy.fy,canvas,fxy);
           ctx.beginPath(); ctx.moveTo(x0,y0); ctx.lineTo(x1,y1); ctx.stroke();
-          const [gx0,gy0] = w2c(0,m,canvas), [gx1,gy1] = w2c(FIELD,m,canvas);
+        }
+        for (let m = 0; m <= fxy.fy; m += 100) {
+          const [gx0,gy0] = w2c(0,m,canvas,fxy), [gx1,gy1] = w2c(fxy.fx,m,canvas,fxy);
           ctx.beginPath(); ctx.moveTo(gx0,gy0); ctx.lineTo(gx1,gy1); ctx.stroke();
         }
         ctx.strokeStyle = "rgba(100,116,139,0.35)"; ctx.lineWidth = 1;
-        for (let m = 0; m <= FIELD; m += 100) {
-          const [x0,y0] = w2c(m,0,canvas), [x1,y1] = w2c(m,FIELD,canvas);
+        for (let m = 250; m < fxy.fx; m += 250) {
+          const [x0,y0] = w2c(m,0,canvas,fxy), [x1,y1] = w2c(m,fxy.fy,canvas,fxy);
           ctx.beginPath(); ctx.moveTo(x0,y0); ctx.lineTo(x1,y1); ctx.stroke();
-          const [gx0,gy0] = w2c(0,m,canvas), [gx1,gy1] = w2c(FIELD,m,canvas);
+        }
+        for (let m = 250; m < fxy.fy; m += 250) {
+          const [gx0,gy0] = w2c(0,m,canvas,fxy), [gx1,gy1] = w2c(fxy.fx,m,canvas,fxy);
           ctx.beginPath(); ctx.moveTo(gx0,gy0); ctx.lineTo(gx1,gy1); ctx.stroke();
         }
 
         const { positions, velocities = {}, energy = {}, teams = {}, is_master = {},
-                alive = {}, connections = [], events = [], ammo = {}, authorized = {},
-                drone_types = {} } = state;
+                alive = {}, connections = [], events = [], ammo = {},
+                drone_types = {}, viz_flag_position = null, viz_flag_target_radius = 10,
+                viz_targets = null } = state;
 
         // trails
         if (trail && Object.keys(trail).length) {
-          const TMAX = 60;
+          const TMAX = DRONE_TRAIL_STEPS;
           Object.entries(trail).forEach(([id, pts]) => {
             if (pts.length < 2) return;
             const team = teams[id] || "blue";
             const [cr,cg,cb] = team === "blue" ? [37,99,235] : [220,38,38];
-            ctx.lineWidth = 1.5;
+            ctx.lineWidth = 1.8;
             for (let i = 0; i < pts.length - 1; i++) {
-              const alpha = Math.max(0, 1 - pts[i].age / TMAX) * 0.35;
+              const alpha = Math.max(0, 1 - pts[i].age / TMAX) * 0.5;
               ctx.strokeStyle = `rgba(${cr},${cg},${cb},${alpha})`;
-              const [ax,ay] = w2c(pts[i].x, pts[i].y, canvas);
-              const [bx,by] = w2c(pts[i+1].x, pts[i+1].y, canvas);
+              const [ax,ay] = w2c(pts[i].x, pts[i].y, canvas, fxy);
+              const [bx,by] = w2c(pts[i+1].x, pts[i+1].y, canvas, fxy);
               ctx.beginPath(); ctx.moveTo(ax,ay); ctx.lineTo(bx,by); ctx.stroke();
             }
           });
@@ -250,17 +1100,17 @@
         (connections || []).forEach(c => {
           const pa = positions[c.a], pb = positions[c.b];
           if (!pa || !pb) return;
-          const [ax,ay] = w2c(pa[0],pa[1],canvas);
-          const [bx,by] = w2c(pb[0],pb[1],canvas);
+          const [ax,ay] = w2c(pa[0],pa[1],canvas,fxy);
+          const [bx,by] = w2c(pb[0],pb[1],canvas,fxy);
           const team = c.team || "blue";
-          ctx.strokeStyle = team === "blue" ? "rgba(37,99,235,0.3)" : "rgba(220,38,38,0.3)";
+          ctx.strokeStyle = team === "blue" ? "rgba(37,99,235,0.12)" : "rgba(220,38,38,0.12)";
           ctx.lineWidth = 2;
           ctx.beginPath(); ctx.moveTo(ax,ay); ctx.lineTo(bx,by); ctx.stroke();
         });
 
         // visual events (bullet projectiles + explosions)
         const now = Date.now();
-        const BULLET_DUR = 280, KILL_DUR = 700;
+        const BULLET_DUR = 820, KILL_DUR = 850;
         visualEvents = visualEvents.filter(v => v.type === "bullet" ? now - v.t < BULLET_DUR : now - v.t < KILL_DUR);
         visualEvents.forEach(v => {
           if (v.type === "bullet") {
@@ -270,18 +1120,18 @@
             const hy = v.sy + (v.ty - v.sy) * prog;
             const tlx = v.sx + (v.tx - v.sx) * tailP;
             const tly = v.sy + (v.ty - v.sy) * tailP;
-            const [chx, chy] = w2c(hx, hy, canvas);
-            const [ctl, cty] = w2c(tlx, tly, canvas);
-            const alpha = 1 - prog * 0.4;
-            ctx.strokeStyle = `rgba(217,119,6,${alpha})`;
-            ctx.lineWidth = 2.5;
+            const [chx, chy] = w2c(hx, hy, canvas, fxy);
+            const [ctl, cty] = w2c(tlx, tly, canvas, fxy);
+            const alpha = 1 - prog * 0.32;
+            ctx.strokeStyle = `rgba(251,146,60,${alpha})`;
+            ctx.lineWidth = 3.2;
             ctx.beginPath(); ctx.moveTo(ctl, cty); ctx.lineTo(chx, chy); ctx.stroke();
-            ctx.fillStyle = `rgba(245,158,11,${alpha})`;
-            ctx.beginPath(); ctx.arc(chx, chy, 2.5, 0, Math.PI*2); ctx.fill();
+            ctx.fillStyle = `rgba(254,215,170,${alpha})`;
+            ctx.beginPath(); ctx.arc(chx, chy, 3.2, 0, Math.PI*2); ctx.fill();
           }
           if (v.type === "kill") {
             const age = (now - v.t) / KILL_DUR;
-            const [kx,ky] = w2c(v.wx, v.wy, canvas);
+            const [kx,ky] = w2c(v.wx, v.wy, canvas, fxy);
             const r = 12 + age * 24;
             ctx.strokeStyle = `rgba(234,88,12,${1-age})`;
             ctx.lineWidth = 3;
@@ -292,73 +1142,77 @@
           }
         });
 
-        // camera perception range disks (filled + stroked, like old comm range)
-        const camR = (100 / FIELD) * W;
+        // camera perception range disks for blue drones only
+        const camR = (CAM_RANGE_M / fScale) * W;
         Object.entries(positions).forEach(([id, pos]) => {
           if (!(alive[id] ?? true)) return;
-          const [x,y] = w2c(pos[0],pos[1],canvas);
           const team = teams[id] || "blue";
+          if (team !== "blue") return;
+          const [x,y] = w2c(pos[0],pos[1],canvas,fxy);
           ctx.beginPath(); ctx.arc(x,y,camR,0,Math.PI*2);
-          ctx.fillStyle = team === "blue" ? "rgba(37,99,235,0.06)" : "rgba(220,38,38,0.06)";
+          ctx.fillStyle = "rgba(37,99,235,0.06)";
           ctx.fill();
-          ctx.strokeStyle = team === "blue" ? "rgba(37,99,235,0.15)" : "rgba(220,38,38,0.15)";
-          ctx.lineWidth = 1; ctx.stroke();
+          ctx.strokeStyle = "rgba(37,99,235,0.15)";
+          ctx.lineWidth = 1;
+          ctx.stroke();
         });
 
-        // drone type shapes: cargo=circle, armed=circle+crosshair, interceptor=diamond, armed_interceptor=diamond+crosshair
+        // firing range circles for armed drones only
+        const fireR = (FIRE_RANGE_M / fScale) * W;
+        Object.entries(positions).forEach(([id, pos]) => {
+          if (!(alive[id] ?? true)) return;
+          const dtype = drone_types[id] || "armed";
+          const hasGun = dtype === "armed" || dtype === "armed_interceptor";
+          if (!hasGun) return;
+          const team = teams[id] || "blue";
+          const [x,y] = w2c(pos[0],pos[1],canvas,fxy);
+          ctx.beginPath(); ctx.arc(x,y,fireR,0,Math.PI*2);
+          ctx.fillStyle = team === "blue" ? "rgba(59,130,246,0.08)" : "rgba(239,68,68,0.08)";
+          ctx.fill();
+          ctx.beginPath(); ctx.arc(x,y,fireR,0,Math.PI*2);
+          ctx.setLineDash([4,4]);
+          // Team-colored firing range ring.
+          ctx.strokeStyle = team === "blue" ? "rgba(59,130,246,0.55)" : "rgba(239,68,68,0.55)";
+          ctx.lineWidth = 1;
+          ctx.stroke();
+          ctx.setLineDash([]);
+        });
+
+        // drone figures (top-down quadcopter / sleek interceptor), oriented by velocity
         const R = 12;
         Object.entries(positions).forEach(([id, pos]) => {
-          const [x,y] = w2c(pos[0],pos[1],canvas);
+          const [x,y] = w2c(pos[0],pos[1],canvas,fxy);
           const team = teams[id] || "blue";
           const isAlive = alive[id] ?? true;
           const isMaster = is_master[id] ?? false;
           const dtype = drone_types[id] || "armed";
 
           if (!isAlive) {
-            ctx.fillStyle = "#cbd5e1";
-            ctx.beginPath(); ctx.arc(x,y,8,0,Math.PI*2); ctx.fill();
-            ctx.strokeStyle = "#94a3b8"; ctx.lineWidth = 1;
-            ctx.beginPath(); ctx.moveTo(x-6,y-6); ctx.lineTo(x+6,y+6); ctx.stroke();
-            ctx.beginPath(); ctx.moveTo(x+6,y-6); ctx.lineTo(x-6,y+6); ctx.stroke();
+            const h = droneHeadingFromVel(velocities, id, team);
+            drawDroneGlyph2D(ctx, x, y, h, R, team, dtype, { dead: true });
             return;
           }
 
-          const baseColor = team === "blue" ? "#3b82f6" : "#ef4444";
-          const darkColor = team === "blue" ? "#1d4ed8" : "#b91c1c";
           const isDiamond = dtype === "interceptor" || dtype === "armed_interceptor";
           const hasGun = dtype === "armed" || dtype === "armed_interceptor";
+          const h = droneHeadingFromVel(velocities, id, team);
 
           // master pulsing ring + glow
           if (isMaster) {
             const pulse = 0.5 + 0.5 * Math.sin(now / 300);
-            const ringR = 22 + pulse * 4;
+            // Smaller than before (avoid large wide circle)
+            const ringR = 14 + pulse * 1.5;
             ctx.strokeStyle = team === "blue" ? `rgba(37,99,235,${0.3+pulse*0.3})` : `rgba(220,38,38,${0.3+pulse*0.3})`;
             ctx.lineWidth = 2;
             ctx.beginPath(); ctx.arc(x,y,ringR,0,Math.PI*2); ctx.stroke();
-            const grad = ctx.createRadialGradient(x,y,8,x,y,32);
+            const grad = ctx.createRadialGradient(x,y,8,x,y,18);
             grad.addColorStop(0, team === "blue" ? "rgba(37,99,235,0.25)" : "rgba(220,38,38,0.25)");
             grad.addColorStop(1, "transparent");
             ctx.fillStyle = grad;
-            ctx.beginPath(); ctx.arc(x,y,32,0,Math.PI*2); ctx.fill();
+            ctx.beginPath(); ctx.arc(x,y,18,0,Math.PI*2); ctx.fill();
           }
 
-          // body shape
-          ctx.fillStyle = baseColor;
-          if (isDiamond) {
-            ctx.beginPath();
-            ctx.moveTo(x, y - R); ctx.lineTo(x + R, y); ctx.lineTo(x, y + R); ctx.lineTo(x - R, y);
-            ctx.closePath(); ctx.fill();
-            ctx.strokeStyle = isMaster ? "#fbbf24" : darkColor;
-            ctx.lineWidth = isMaster ? 3 : 2;
-            ctx.beginPath();
-            ctx.moveTo(x, y - R); ctx.lineTo(x + R, y); ctx.lineTo(x, y + R); ctx.lineTo(x - R, y);
-            ctx.closePath(); ctx.stroke();
-          } else {
-            ctx.beginPath(); ctx.arc(x,y,R,0,Math.PI*2); ctx.fill();
-            ctx.strokeStyle = isMaster ? "#fbbf24" : darkColor;
-            ctx.lineWidth = isMaster ? 3 : 2;
-            ctx.beginPath(); ctx.arc(x,y,R,0,Math.PI*2); ctx.stroke();
-          }
+          drawDroneGlyph2D(ctx, x, y, h, R, team, dtype, { isMaster });
 
           // gun crosshair ticks for armed types
           if (hasGun) {
@@ -383,34 +1237,24 @@
               i === 0 ? ctx.moveTo(sx,sy) : ctx.lineTo(sx,sy);
             }
             ctx.closePath(); ctx.fill();
-            ctx.font = "bold 13px system-ui"; ctx.textAlign = "center"; ctx.textBaseline = "bottom";
+            ctx.font = "bold 16px system-ui"; ctx.textAlign = "center"; ctx.textBaseline = "bottom";
             ctx.fillStyle = "#fbbf24";
-            ctx.fillText("★"+label, x, y - 17);
+            ctx.fillText("★"+label, x, y - 20);
           } else {
-            ctx.font = "bold 14px system-ui"; ctx.textAlign = "center"; ctx.textBaseline = "middle";
+            ctx.font = "bold 16px system-ui"; ctx.textAlign = "center"; ctx.textBaseline = "middle";
             ctx.fillStyle = "#fff";
-            ctx.fillText(label, x, y + (isDiamond ? 0 : 0));
+            ctx.fillText(label, x, y);
           }
 
           // type abbreviation below
           const typeAbbr = {cargo:"C", armed:"A", interceptor:"I", armed_interceptor:"AI"}[dtype] || "?";
-          ctx.font = "bold 8px system-ui"; ctx.textAlign = "center"; ctx.textBaseline = "top";
+          ctx.font = "bold 9px system-ui"; ctx.textAlign = "center"; ctx.textBaseline = "top";
           ctx.fillStyle = "#64748b";
           ctx.fillText(typeAbbr, x, y + R + 5);
 
-          // heading arrow
-          const v = velocities[id] || [0,0];
-          const spd = Math.hypot(v[0]||0, v[1]||0);
-          if (spd > 0.5) {
-            const h = Math.atan2(v[1], v[0]);
-            const ax2 = x + Math.cos(h)*18, ay2 = y - Math.sin(h)*18;
-            ctx.strokeStyle = "#334155"; ctx.lineWidth = 1.5;
-            ctx.beginPath(); ctx.moveTo(x,y); ctx.lineTo(ax2,ay2); ctx.stroke();
-          }
-
           // ammo bar (only for armed types)
           if (hasGun) {
-            const ammoFrac = (ammo[id] ?? 30) / 30;
+            const ammoFrac = (ammo[id] ?? 50) / 50;
             const barW = 16, barH = 3;
             ctx.fillStyle = "rgba(0,0,0,0.15)";
             ctx.fillRect(x - barW/2, y + R + 1, barW, barH);
@@ -418,16 +1262,68 @@
             ctx.fillRect(x - barW/2, y + R + 1, barW * ammoFrac, barH);
           }
 
-          // auth indicator
-          if (authorized[id]) {
-            ctx.fillStyle = "#16a34a";
-            ctx.beginPath(); ctx.arc(x + R - 2, y - R + 2, 3, 0, Math.PI*2); ctx.fill();
-          }
         });
+
+        // Objectives (omniscient on main map). Gun range still shown per armed drone.
+        const objHues = ["rgba(34,197,94,0.10)", "rgba(59,130,246,0.10)", "rgba(234,179,8,0.10)", "rgba(168,85,247,0.10)"];
+        const objStrokes = ["rgba(22,163,74,0.75)", "rgba(37,99,235,0.75)", "rgba(202,138,4,0.75)", "rgba(124,58,237,0.75)"];
+        const drawObjectiveMain = (tpos, idx) => {
+          if (!tpos || tpos.length < 2) return;
+          const [fx, fy] = w2c(tpos[0], tpos[1], canvas, fxy);
+          const targetR = (Math.max(1, Number(viz_flag_target_radius) || 10) / fScale) * W;
+          const fi = idx % objHues.length;
+          ctx.beginPath();
+          ctx.arc(fx, fy, targetR, 0, Math.PI * 2);
+          ctx.fillStyle = objHues[fi];
+          ctx.fill();
+          ctx.strokeStyle = objStrokes[fi];
+          ctx.lineWidth = 2;
+          ctx.setLineDash([4, 4]);
+          ctx.stroke();
+          ctx.setLineDash([]);
+          ctx.font = "bold 10px system-ui";
+          ctx.fillStyle = objStrokes[fi];
+          ctx.textAlign = "center";
+          ctx.textBaseline = "bottom";
+          ctx.fillText(String(idx), fx, fy - targetR - 4);
+          const poleH = 26;
+          ctx.save();
+          ctx.translate(fx, fy);
+          ctx.lineWidth = 2;
+          ctx.strokeStyle = "#0f172a";
+          ctx.beginPath();
+          ctx.moveTo(0, 0);
+          ctx.lineTo(0, -poleH);
+          ctx.stroke();
+          const flagW = 20;
+          const grad = ctx.createLinearGradient(0, -poleH, flagW, -poleH + 12);
+          grad.addColorStop(0, "#22c55e");
+          grad.addColorStop(1, "#16a34a");
+          ctx.fillStyle = grad;
+          ctx.beginPath();
+          ctx.moveTo(0, -poleH);
+          ctx.lineTo(flagW, -poleH + 6);
+          ctx.lineTo(0, -poleH + 12);
+          ctx.closePath();
+          ctx.fill();
+          ctx.strokeStyle = "rgba(15,23,42,0.5)";
+          ctx.stroke();
+          ctx.restore();
+        };
+        if (Array.isArray(viz_targets) && viz_targets.length) {
+          viz_targets.forEach((t, i) => {
+            const idx = Number.isFinite(t?.index) ? t.index : i;
+            drawObjectiveMain(t.position, idx);
+          });
+        } else if (viz_flag_position && Array.isArray(viz_flag_position) && viz_flag_position.length >= 2) {
+          drawObjectiveMain(viz_flag_position, 0);
+        }
       }
 
       function App() {
         const canvasRef = useRef(null);
+        const battle3dMountRef = useRef(null);
+        const battle3dApiRef = useRef(null);
         const wrapperRef = useRef(null);
         const trailRef = useRef({});
         const prevStateRef = useRef(null);
@@ -439,23 +1335,31 @@
         const lastLogRef = useRef(""); const lastIterRef = useRef(-1);
         const [dotCount, setDotCount] = useState(0);
         const [testRunning, setTestRunning] = useState(false);
+        const testRunningRef = useRef(false);
         const [testPaused, setTestPaused] = useState(false);
+        const [simError, setSimError] = useState("");
         const [simFinished, setSimFinished] = useState(false);
         const [lastState, setLastState] = useState(null);
         const [hoveredDrone, setHoveredDrone] = useState(null);
-        const [tooltipPos, setTooltipPos] = useState({x:0,y:0});
+        const [selectedDrone, setSelectedDrone] = useState(null);
         const perceptionCanvasRef = useRef(null);
+        const dragRef = useRef({ type: null, id: null, offset: [0, 0], active: false });
+        const lastTargetEmitRef = useRef(0);
+        const povRef = useRef({ selected: null, hovered: null });
 
         // config
-        const [teamSize, setTeamSize] = useState(5);
+        const [teamSize, setTeamSize] = useState(10);
         const [maxSteps, setMaxSteps] = useState(500);
-        const defComp = {cargo:0, armed:5, interceptor:0, armed_interceptor:0};
-        const [blueComp, setBlueComp] = useState({...defComp});
-        const [redComp, setRedComp] = useState({...defComp});
+        // Simulation defaults: blue cargo-only convoy (5 cargo).
+        const blueDefComp = {cargo:5, armed:0, interceptor:0, armed_interceptor:0}; // total 5
+        const redDefComp  = {cargo:0, armed:5, interceptor:0, armed_interceptor:0}; // total 5
+        const [blueComp, setBlueComp] = useState({...blueDefComp});
+        const [redComp, setRedComp] = useState({...redDefComp});
         const [simSteps, setSimSteps] = useState(1000);
         const [simSpeed, setSimSpeed] = useState(8);
         const simSpeedRef = useRef(8);
-        const [useBest, setUseBest] = useState(false);
+        const [useBest, setUseBest] = useState(true);
+        const [simSnapshotEpisode, setSimSnapshotEpisode] = useState(null);
         const displayPosRef = useRef({});
         const blueTotal = Object.values(blueComp).reduce((a,b)=>a+b,0);
         const redTotal = Object.values(redComp).reduce((a,b)=>a+b,0);
@@ -468,7 +1372,11 @@
 
         useEffect(() => {
           fetch("/train/config").then(r=>r.json()).then(d => {
-            if (d.team_size) setTeamSize(d.team_size);
+            if (d.team_size) {
+              const raw = Math.max(2, Math.min(40, Number(d.team_size) || 10));
+              const even = raw % 2 === 0 ? raw : raw + 1;
+              setTeamSize(Math.min(40, even));
+            }
             if (d.max_steps) setMaxSteps(d.max_steps);
           }).catch(()=>{});
         }, []);
@@ -489,6 +1397,12 @@
               training_elapsed_seconds: data.training_elapsed_seconds ?? 0,
               device: data.device ?? "—",
             });
+            // When a new training session starts (iteration 0), clear any old log lines.
+            if ((data.iteration ?? 0) === 0) {
+              setTrainLog([]);
+              lastLogRef.current = "";
+              lastIterRef.current = -1;
+            }
             const fmt = n => String(Math.floor(n)).padStart(2,"0");
             const fmtLog = (s, line) => {
               const ts = s >= 3600 ? `${Math.floor(s/3600)}:${fmt((s%3600)/60)}:${fmt(s%60)}` : `${Math.floor(s/60)}:${fmt(s%60)}`;
@@ -509,20 +1423,36 @@
 
           socket.on("test_state", state => {
             setTestRunning(true);
+            setSimError("");
             const trail = trailRef.current;
             const prev = prevStateRef.current;
-            if (prev?.positions) {
-              Object.entries(prev.positions).forEach(([id,pos]) => {
+            // Age existing trail points first; then append fresh points only for
+            // drones that actually moved enough this step.
+            Object.keys(trail).forEach((id) => {
+              trail[id] = (trail[id] || [])
+                .map((p) => ({ ...p, age: p.age + 1 }))
+                .filter((p) => p.age <= DRONE_TRAIL_STEPS);
+            });
+            if (prev?.positions && state?.positions) {
+              Object.entries(state.positions).forEach(([id, pos]) => {
+                const prevPos = prev.positions[id];
+                if (!prevPos || !pos || pos.length < 2 || prevPos.length < 2) return;
+                const dx = (Number(pos[0]) || 0) - (Number(prevPos[0]) || 0);
+                const dy = (Number(pos[1]) || 0) - (Number(prevPos[1]) || 0);
+                if (Math.hypot(dx, dy) < DRONE_TRAIL_MOVE_THRESH_M) return;
                 if (!trail[id]) trail[id] = [];
-                trail[id].unshift({x:pos[0],y:pos[1],age:0});
-                trail[id] = trail[id].slice(0,60).map((p,i)=>i===0?p:{...p,age:p.age+1}).filter(p=>p.age<=60);
+                trail[id].unshift({ x: Number(pos[0]) || 0, y: Number(pos[1]) || 0, age: 0 });
+                trail[id] = trail[id].slice(0, DRONE_TRAIL_STEPS);
               });
             }
             const evNow = Date.now();
             const pos = state.positions || {};
             (state.events || []).forEach(ev => {
               if (ev.type === "fire") {
-                const fp = pos[ev.from], tp = pos[ev.to];
+                const fp = pos[ev.from] || (prev?.positions ? prev.positions[ev.from] : null);
+                let tp = null;
+                if (ev.aim && Array.isArray(ev.aim) && ev.aim.length >= 2) tp = ev.aim;
+                else if (ev.to) tp = pos[ev.to] || (prev?.positions ? prev.positions[ev.to] : null);
                 if (fp && tp) visualEvents.push({ type:"bullet", sx:fp[0], sy:fp[1], tx:tp[0], ty:tp[1], t:evNow });
               }
               if (ev.type === "kill") {
@@ -532,19 +1462,50 @@
             });
             prevStateRef.current = state;
             setLastState(state);
+            // Do not sync 3D/canvas here: the RAF loop lerps displayPosRef toward
+            // this state; syncing raw positions each packet causes visible stutter.
           });
-          socket.on("test_start", () => { trailRef.current={}; prevStateRef.current=null; visualEvents=[]; displayPosRef.current={}; });
+          socket.on("test_start", (data) => {
+            trailRef.current={}; prevStateRef.current=null; visualEvents=[]; displayPosRef.current={};
+            battle3dApiRef.current?.resetTrails?.();
+            const ep = Number(data?.episodes_total);
+            setSimSnapshotEpisode(Number.isFinite(ep) ? Math.max(0, Math.floor(ep)) : null);
+          });
           socket.on("test_done", () => { trailRef.current={}; prevStateRef.current=null; setTestRunning(false); setTestPaused(false); setSimFinished(true); });
           return () => socket.disconnect();
         }, []);
 
         useEffect(() => { lastStateRef.current = lastState; }, [lastState]);
+        useEffect(() => { testRunningRef.current = testRunning; }, [testRunning]);
+
+        React.useLayoutEffect(() => {
+          const mount = battle3dMountRef.current;
+          if (!mount || typeof window.THREE === "undefined") return;
+          const api = createBattlefield3D(mount);
+          battle3dApiRef.current = api;
+          if (!api) return;
+          const wrap = wrapperRef.current;
+          if (wrap) {
+            const r = wrap.getBoundingClientRect();
+            api.resize(Math.max(1, r.width), Math.max(1, r.height));
+          }
+          if (lastStateRef.current) api.sync(lastStateRef.current);
+          return () => {
+            api.dispose();
+            battle3dApiRef.current = null;
+          };
+        }, []);
 
         useEffect(() => {
-          if (hoveredDrone && lastState) {
-            drawPerception(perceptionCanvasRef.current, hoveredDrone, lastState);
+          povRef.current = { selected: selectedDrone, hovered: hoveredDrone };
+        }, [selectedDrone, hoveredDrone]);
+
+        useEffect(() => {
+          const id = selectedDrone || hoveredDrone;
+          if (id && lastState) {
+            drawPerception(perceptionCanvasRef.current, id, lastState);
           }
-        }, [hoveredDrone, lastState]);
+        }, [hoveredDrone, selectedDrone, lastState]);
 
         simSpeedRef.current = simSpeed;
         useEffect(() => {
@@ -558,19 +1519,45 @@
         useEffect(() => {
           if (!testRunning) return;
           let raf;
-          const loop = () => {
+          let lastT = performance.now();
+          const loop = (t) => {
             const state = lastStateRef.current;
             if (state?.positions) {
               const dp = displayPosRef.current;
-              const lerpF = 0.18;
-              Object.entries(state.positions).forEach(([id, p]) => {
+              const dt = Math.min(48, Math.max(0, t - lastT));
+              lastT = t;
+              // Exponential smoothing toward server pose (frame-rate independent).
+              const alpha = 1 - Math.exp(-dt * 0.014);
+              const pos = state.positions;
+              const seen = new Set();
+              Object.entries(pos).forEach(([id, p]) => {
+                seen.add(id);
+                const pz = p.length > 2 ? Number(p[2]) || 0 : 0;
+                const tx = Number(p[0]) || 0;
+                const ty = Number(p[1]) || 0;
                 if (dp[id]) {
-                  dp[id] = [dp[id][0] + (p[0] - dp[id][0]) * lerpF, dp[id][1] + (p[1] - dp[id][1]) * lerpF];
+                  const oz = dp[id].length > 2 ? Number(dp[id][2]) || 0 : pz;
+                  dp[id] = [
+                    dp[id][0] + (tx - dp[id][0]) * alpha,
+                    dp[id][1] + (ty - dp[id][1]) * alpha,
+                    oz + (pz - oz) * alpha,
+                  ];
                 } else {
-                  dp[id] = [p[0], p[1]];
+                  dp[id] = [tx, ty, pz];
                 }
               });
-              drawState({ ...state, positions: { ...dp } }, canvasRef.current, trailRef.current);
+              Object.keys(dp).forEach((id) => {
+                if (!seen.has(id)) delete dp[id];
+              });
+              const fid = povRef.current.selected || povRef.current.hovered;
+              const lerpedState = { ...state, positions: { ...dp } };
+              battle3dApiRef.current?.sync(lerpedState);
+              drawState(
+                lerpedState,
+                canvasRef.current,
+                trailRef.current,
+                { focusDroneId: fid, simRunning: true },
+              );
             }
             raf = requestAnimationFrame(loop);
           };
@@ -579,46 +1566,85 @@
         }, [testRunning]);
 
         useEffect(() => {
+          const redrawStatic = () => {
+            const c = canvasRef.current;
+            const st = lastStateRef.current;
+            if (!c || !st?.positions) return;
+            if (testRunningRef.current) return;
+            const fid = povRef.current.selected || povRef.current.hovered;
+            battle3dApiRef.current?.sync(st);
+            drawState(st, c, trailRef.current, {
+              focusDroneId: fid,
+              simRunning: false,
+            });
+          };
           const resize = () => {
             const c = canvasRef.current, w = wrapperRef.current;
             if (!c || !w) return;
-            const sz = Math.min(w.clientWidth, 640);
+            const rw = Math.max(1, w.clientWidth);
+            const rh = Math.max(1, w.clientHeight);
+            battle3dApiRef.current?.resize(rw, rh);
+            const paneW = c.parentElement ? c.parentElement.clientWidth : 200;
+            const radarPx = Math.max(180, Math.floor(paneW * 0.95));
             const sc = Math.min(3, Math.max(2, devicePixelRatio||1));
-            c.width = sz*sc; c.height = sz*sc;
-            c.style.width = sz+"px"; c.style.height = sz+"px";
-            if (lastState) drawState(lastState, c, trailRef.current);
+            c.width = radarPx * sc;
+            c.height = radarPx * sc;
+            c.style.width = radarPx + "px";
+            c.style.height = radarPx + "px";
+            redrawStatic();
           };
           resize();
           window.addEventListener("resize", resize);
           return () => window.removeEventListener("resize", resize);
-        }, [lastState]);
+        }, []);
 
         useEffect(() => {
           const c = canvasRef.current;
           if (!c) return;
+          const canInspect = testRunning || simFinished;
           const onMove = e => {
-            if (!testRunning) { setHoveredDrone(null); return; }
             const state = lastStateRef.current;
             if (!state?.positions) return;
+            if (!canInspect) { setHoveredDrone(null); return; }
+            const fxy = getFieldXY(state);
             const [x,y] = e2c(e,c);
             let near = null, best = 20;
             Object.entries(state.positions).forEach(([id,pos]) => {
-              const [cx,cy] = w2c(pos[0],pos[1],c);
+              const [cx,cy] = w2c(pos[0],pos[1],c,fxy);
               const d = Math.hypot(x-cx,y-cy);
               if (d<best) { best=d; near=id; }
             });
             setHoveredDrone(near);
-            setTooltipPos({x:e.clientX, y:e.clientY});
+          };
+          const onClick = e => {
+            if (!canInspect) return;
+            if (e.button !== 0) return;
+            const state = lastStateRef.current;
+            if (!state?.positions) return;
+            const fxy = getFieldXY(state);
+            const [x,y] = e2c(e,c);
+            let near = null, best = 20;
+            Object.entries(state.positions).forEach(([id,pos]) => {
+              const [cx,cy] = w2c(pos[0],pos[1],c,fxy);
+              const d = Math.hypot(x-cx,y-cy);
+              if (d<best) { best=d; near=id; }
+            });
+            if (near) {
+              setSelectedDrone(near);
+            } else {
+              setSelectedDrone(null);
+            }
           };
           const onCtx = e => {
             if (!testRunning) return;
             e.preventDefault();
             const state = lastStateRef.current;
             if (!state?.positions) return;
+            const fxy = getFieldXY(state);
             const [x,y] = e2c(e,c);
             let near = null, best = 24;
             Object.entries(state.positions).forEach(([id,pos]) => {
-              const [cx,cy] = w2c(pos[0],pos[1],c);
+              const [cx,cy] = w2c(pos[0],pos[1],c,fxy);
               const d = Math.hypot(x-cx,y-cy);
               if (d<best) { best=d; near=id; }
             });
@@ -626,10 +1652,169 @@
           };
           const onLeave = () => setHoveredDrone(null);
           c.addEventListener("mousemove", onMove);
+          c.addEventListener("mousedown", onClick);
           c.addEventListener("contextmenu", onCtx);
           c.addEventListener("mouseleave", onLeave);
-          return () => { c.removeEventListener("mousemove",onMove); c.removeEventListener("contextmenu",onCtx); c.removeEventListener("mouseleave",onLeave); };
-        }, [testRunning]);
+          return () => { c.removeEventListener("mousemove",onMove); c.removeEventListener("mousedown",onClick); c.removeEventListener("contextmenu",onCtx); c.removeEventListener("mouseleave",onLeave); };
+        }, [testRunning, testPaused, simFinished]);
+
+        // Drag drones/flag after arena creation (before play starts).
+        // We update `lastState` visually, and send these positions to the server
+        // when the user starts the battle.
+        useEffect(() => {
+          const c = canvasRef.current;
+          if (!c) return;
+
+          const findNearestDrone = (cx, cy, state) => {
+            const fxy = getFieldXY(state);
+            let near = null, best = 20;
+            Object.entries(state.positions || {}).forEach(([id, pos]) => {
+              if (state.alive && !(state.alive[id] ?? true)) return;
+              const [px, py] = w2c(pos[0], pos[1], c, fxy);
+              const d = Math.hypot(cx - px, cy - py);
+              if (d < best) { best = d; near = id; }
+            });
+            return near;
+          };
+
+          const onPointerDown = (e) => {
+            if (simFinished) return;
+            if (testRunning && !testPaused) return;
+            if (e.button !== 0) return; // left click only
+            const state = lastStateRef.current;
+            if (!state?.positions) return;
+            const [cx, cy] = e2c(e, c);
+            // Drag nearest objective (multi-target) or legacy single flag.
+            const vt = Array.isArray(state.viz_targets) && state.viz_targets.length
+              ? state.viz_targets
+              : (state.viz_flag_position && state.viz_flag_position.length >= 2
+                  ? [{ index: 0, position: state.viz_flag_position, radius: state.viz_flag_target_radius }]
+                  : []);
+            let picked = null, bestD = 22;
+            const fxy0 = getFieldXY(state);
+            vt.forEach((t) => {
+              const p = t.position;
+              if (!p || p.length < 2) return;
+              const [fx, fy] = w2c(p[0], p[1], c, fxy0);
+              const dd = Math.hypot(cx - fx, cy - fy);
+              if (dd < bestD) { bestD = dd; picked = t; }
+            });
+            if (picked) {
+              e.preventDefault();
+              const world = c2w(cx, cy, c, fxy0);
+              const ti = Number.isFinite(picked.index) ? picked.index : 0;
+              dragRef.current = {
+                type: "target",
+                id: `target_${ti}`,
+                targetIndex: ti,
+                offset: [picked.position[0] - world[0], picked.position[1] - world[1]],
+                active: true,
+              };
+              try { c.setPointerCapture(e.pointerId); } catch (_) {}
+              return;
+            }
+
+            // When the simulation is running but paused, allow only target dragging.
+            if (testRunning && testPaused) return;
+
+            const near = findNearestDrone(cx, cy, state);
+            if (!near) return;
+
+            const world = c2w(cx, cy, c, fxy0);
+            const p = state.positions[near];
+            e.preventDefault();
+            dragRef.current = { type: "drone", id: near, offset: [p[0] - world[0], p[1] - world[1]], active: true };
+            setHoveredDrone(near);
+            try { c.setPointerCapture(e.pointerId); } catch (_) {}
+          };
+
+          const onPointerMove = (e) => {
+            const d = dragRef.current;
+            if (!d.active) return;
+            const state = lastStateRef.current;
+            if (!state?.positions) return;
+            if (d.type === "drone" && !d.id) return;
+            e.preventDefault();
+
+            const [cx, cy] = e2c(e, c);
+            const fxy = getFieldXY(state);
+            const world = c2w(cx, cy, c, fxy);
+            let nextState = { ...state };
+
+            if (d.type === "target") {
+              const radius = Math.max(1, Number(state.viz_flag_target_radius) || 10);
+              const nx = Math.max(radius, Math.min(fxy.fx - radius, world[0] + d.offset[0]));
+              const ny = Math.max(radius, Math.min(fxy.fy - radius, world[1] + d.offset[1]));
+              const ti = d.targetIndex ?? 0;
+              let viz_targets = Array.isArray(state.viz_targets)
+                ? state.viz_targets.map((x) => ({ ...x, position: [...x.position] }))
+                : [];
+              if (!viz_targets.length && state.viz_flag_position) {
+                viz_targets = [{ index: 0, position: [...state.viz_flag_position], radius: state.viz_flag_target_radius }];
+              }
+              let nz = fxy.fz * 0.5;
+              if (ti >= 0 && ti < viz_targets.length && viz_targets[ti].position?.length > 2) {
+                nz = Number(viz_targets[ti].position[2]);
+              } else if (state.viz_flag_position?.length > 2) {
+                nz = Number(state.viz_flag_position[2]);
+              }
+              if (ti >= 0 && ti < viz_targets.length) {
+                viz_targets[ti] = { ...viz_targets[ti], position: [nx, ny, nz] };
+              }
+              nextState = {
+                ...state,
+                viz_targets,
+                viz_flag_position: ti === 0 ? [nx, ny, nz] : (state.viz_flag_position || [nx, ny, nz]),
+              };
+              if (testRunning && testPaused) {
+                const now = Date.now();
+                if (now - lastTargetEmitRef.current > 50) {
+                  lastTargetEmitRef.current = now;
+                  socketRef.current?.emit("test_set_target", { target_position: [nx, ny, nz], target_index: ti });
+                }
+              }
+            } else {
+              const nx = Math.max(0, Math.min(fxy.fx, world[0] + d.offset[0]));
+              const ny = Math.max(0, Math.min(fxy.fy, world[1] + d.offset[1]));
+              const prevP = state.positions[d.id] || [0, 0, 0];
+              const nz = prevP.length > 2 ? Number(prevP[2]) : 0;
+              const newPositions = { ...(state.positions || {}) };
+              newPositions[d.id] = [nx, ny, nz];
+              nextState = { ...state, positions: newPositions };
+            }
+            setLastState(nextState);
+            battle3dApiRef.current?.sync(nextState);
+            drawState(nextState, c, trailRef.current);
+          };
+
+          const stopDrag = (e) => {
+            if (!dragRef.current.active) return;
+            dragRef.current = { type: null, id: null, offset: [0, 0], active: false };
+            try { c.releasePointerCapture(e.pointerId); } catch (_) {}
+          };
+
+          c.addEventListener("pointerdown", onPointerDown);
+          c.addEventListener("pointermove", onPointerMove);
+          c.addEventListener("pointerup", stopDrag);
+          c.addEventListener("pointercancel", stopDrag);
+
+          return () => {
+            c.removeEventListener("pointerdown", onPointerDown);
+            c.removeEventListener("pointermove", onPointerMove);
+            c.removeEventListener("pointerup", stopDrag);
+            c.removeEventListener("pointercancel", stopDrag);
+          };
+        }, [testRunning, simFinished]);
+
+        // After simulation ends, keep map + focus ring in sync with hover/selection (no RAF loop).
+        useEffect(() => {
+          if (testRunning || !simFinished) return;
+          const c = canvasRef.current;
+          if (!c || !lastState?.positions) return;
+          const fid = selectedDrone || hoveredDrone;
+          battle3dApiRef.current?.sync(lastState);
+          drawState(lastState, c, trailRef.current, { focusDroneId: fid, simRunning: false });
+        }, [lastState, selectedDrone, hoveredDrone, testRunning, simFinished]);
 
         const handleToggleTrain = async () => {
           if (trainState.status === "training") {
@@ -646,33 +1831,60 @@
             else { socketRef.current?.emit("test_pause"); setTestPaused(true); }
             return;
           }
+          setSimError("");
           const compBody = {composition:{blue:blueComp, red:redComp}};
-          if (!lastState?.positions) {
+          let cur = lastStateRef.current;
+          // If last snapshot is terminal, create a fresh arena before starting.
+          if (!cur?.positions || cur?.game_over) {
             const res = await fetch("/test/create",{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify(compBody)});
-            const d = await res.json();
-            if (d.state) { setLastState(d.state); drawState(d.state, canvasRef.current, trailRef.current); }
-            return;
+            const d = await res.json().catch(() => ({}));
+            if (!res.ok || !d?.state) {
+              setSimError(d?.message || "Could not create arena.");
+              return;
+            }
+            setLastState(d.state);
+            battle3dApiRef.current?.sync(d.state);
+            drawState(d.state, canvasRef.current, trailRef.current);
+            cur = d.state;
           }
           setTestRunning(true); setSimFinished(false); displayPosRef.current={};
-          await fetch("/test/run",{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify({steps:simSteps,...compBody,speed:simSpeed,use_best_weights:useBest})});
+          const runRes = await fetch("/test/run",{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify({
+            steps:simSteps,
+            ...compBody,
+            speed:simSpeed,
+            use_best_weights:useBest,
+            initial_positions: cur.positions,
+            initial_flag_position: cur.viz_flag_position,
+            initial_targets: (cur.viz_targets || []).map(t => t.position),
+          })});
+          const runData = await runRes.json().catch(() => ({}));
+          if (!runRes.ok || runData?.status === "error") {
+            setTestRunning(false);
+            setTestPaused(false);
+            setSimFinished(true);
+            setSimError(runData?.message || "Battle failed to start.");
+            return;
+          }
         };
 
         const handleReset = async () => {
           if (testRunning) { socketRef.current?.emit("test_abort"); setTestRunning(false); setTestPaused(false); setSimFinished(true); return; }
-          setSimFinished(false); trailRef.current={}; prevStateRef.current=null; visualEvents=[]; displayPosRef.current={};
+          setSimError("");
+          setSimFinished(false); setSelectedDrone(null); setHoveredDrone(null); trailRef.current={}; prevStateRef.current=null; visualEvents=[]; displayPosRef.current={};
           const res = await fetch("/test/create",{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify({composition:{blue:blueComp,red:redComp}})});
           const d = await res.json();
-          if (d.state) { setLastState(d.state); drawState(d.state, canvasRef.current, trailRef.current); }
+          if (d.state) {
+            setLastState(d.state);
+            battle3dApiRef.current?.sync(d.state);
+            drawState(d.state, canvasRef.current, trailRef.current);
+          }
         };
 
         const s = lastState || {};
-        const blueAlive = s.blue_alive ?? 0, redAlive = s.red_alive ?? 0;
-        const blueKills = s.blue_kills ?? 0, redKills = s.red_kills ?? 0;
-        const bCount = s.blue_count ?? blueTotal;
-        const rCount = s.red_count ?? redTotal;
         const fmt2 = n => String(Math.floor(n)).padStart(2,"0");
         const elapsed = trainState.training_elapsed_seconds ?? 0;
         const timeStr = elapsed >= 3600 ? `${Math.floor(elapsed/3600)}:${fmt2((elapsed%3600)/60)}:${fmt2(elapsed%60)}` : `${Math.floor(elapsed/60)}:${fmt2(elapsed%60)}`;
+        const simSnapshotText = simSnapshotEpisode == null ? "Snapshot ep —" : `Snapshot ep ${simSnapshotEpisode}`;
 
         return (
           <div className="cards-row">
@@ -680,8 +1892,8 @@
             <div className="card">
               <div className="header">
                 <div>
-                  <div className="title">Training — Self-Play PPO</div>
-                  <div className="subtitle">Shared policy · both teams · {trainState.device}</div>
+                  <div className="title">Training — PPO (Red Policy)</div>
+                  <div className="subtitle">Shared red policy · blue scripted · {trainState.device}</div>
                 </div>
                 <div className={`pill ${trainState.status==="training"?"pill-ok":"pill-idle"}`}>
                   {connected ? (trainState.status==="training"?"Training":trainState.status==="paused"?"Paused":"Idle") : "Offline"}
@@ -689,7 +1901,7 @@
               </div>
 
               <div className="controls">
-                <label>Team size: <input type="number" min={2} max={20} value={teamSize} disabled={trainState.status==="training"} onChange={e=>setTeamSize(Math.max(2,Math.min(20,+e.target.value||5)))} style={{width:"52px"}} /></label>
+                <label>Total drones: <input type="number" min={2} max={40} step={2} value={teamSize} disabled={trainState.status==="training"} onChange={e=>{ const raw=Math.max(2,Math.min(40,+e.target.value||10)); const even=raw%2===0?raw:raw+1; setTeamSize(Math.min(40, even)); }} style={{width:"62px"}} /></label>
                 <label>Steps: <input type="number" min={50} max={10000} step={50} value={maxSteps} disabled={trainState.status==="training"} onChange={e=>setMaxSteps(Math.max(50,Math.min(10000,+e.target.value||500)))} style={{width:"72px"}} /></label>
               </div>
               <div className="controls">
@@ -711,7 +1923,7 @@
                 <span>Iter {trainState.iteration} · {timeStr} · Ep {trainState.episodes_total} · Reward {trainState.episode_reward_mean.toFixed(2)}</span>
               </div>
 
-              <div style={{marginTop:"6px",padding:"8px 10px",background:"#f8fafc",borderRadius:"8px",fontFamily:"monospace",fontSize:"0.72rem",color:"#475569",height:"540px",overflowY:"auto",border:"1px solid #e2e8f0"}}>
+              <div style={{marginTop:"6px",padding:"8px 10px",background:"#f8fafc",borderRadius:"8px",fontFamily:"monospace",fontSize:"0.68rem",color:"#475569",height:"620px",overflowY:"auto",border:"1px solid #e2e8f0"}}>
                 {trainLog.length===0
                   ? <span style={{color:"#94a3b8"}}>No training output yet</span>
                   : trainLog.map((l,i) => <div key={i} style={{marginBottom:"2px"}}>{l}</div>)}
@@ -719,12 +1931,16 @@
             </div>
 
             {/* Simulation */}
-            <div className="card">
+            <div className="card sim-card">
               <div className="header">
                 <div>
                   <div className="title">Dogfight Arena</div>
                   <div className="subtitle">
-                    {s.game_over ? (s.winner==="draw" ? "DRAW" : `${(s.winner||"").toUpperCase()} WINS!`) : testRunning ? `Step ${s.step||0}` : "Configure and run"}
+                    {s.game_over
+                      ? `${s.winner==="draw" ? "DRAW" : `${(s.winner||"").toUpperCase()} WINS!`} · ${simSnapshotText}`
+                      : testRunning
+                        ? `Step ${s.step||0} · ${simSnapshotText}`
+                        : `Configure and run · ${simSnapshotText}`}
                   </div>
                 </div>
                 <div className={`pill ${testRunning?"pill-ok":"pill-idle"}`}>
@@ -732,71 +1948,72 @@
                 </div>
               </div>
 
-              <div className="team-row">
-                <div className="team-box team-blue-bg">
-                  <div className="team-label" style={{color:"#2563eb"}}>Blue Team</div>
-                  <div className="team-score" style={{color:"#1d4ed8"}}>{blueKills}</div>
-                  <div className="team-alive">{blueAlive}/{bCount} alive</div>
-                </div>
-                <div className="team-box team-red-bg">
-                  <div className="team-label" style={{color:"#dc2626"}}>Red Team</div>
-                  <div className="team-score" style={{color:"#b91c1c"}}>{redKills}</div>
-                  <div className="team-alive">{redAlive}/{rCount} alive</div>
-                </div>
-              </div>
-
-              <div style={{display:"grid",gridTemplateColumns:"1fr 1fr",gap:"6px",marginBottom:"8px",fontSize:"0.78rem"}}>
-                <div style={{background:"rgba(37,99,235,0.06)",borderRadius:"6px",padding:"6px 8px",border:"1px solid rgba(59,130,246,0.2)"}}>
-                  <div style={{fontWeight:600,color:"#2563eb",marginBottom:"4px"}}>Blue</div>
-                  <div style={{display:"grid",gridTemplateColumns:"auto 1fr",rowGap:"3px",columnGap:"8px"}}>
-                    <label style={{fontSize:"0.75rem",color:"#475569"}}>Cargo:</label>
-                    <input type="number" min={0} max={20} value={blueComp.cargo} disabled={testRunning}
-                      onChange={e=>{const v=Math.max(0,Math.min(20,+e.target.value||0)); setBlueComp(p=>{const next={...p,cargo:v}; const sum=Object.values(next).reduce((a,b)=>a+b,0); if(sum<2) next.armed+= (2-sum); return next;});}} style={{width:"54px"}} />
-
-                    <label style={{fontSize:"0.75rem",color:"#475569"}}>Armed:</label>
-                    <input type="number" min={0} max={20} value={blueComp.armed} disabled={testRunning}
-                      onChange={e=>{const v=Math.max(0,Math.min(20,+e.target.value||0)); setBlueComp(p=>{const next={...p,armed:v}; const sum=Object.values(next).reduce((a,b)=>a+b,0); if(sum<2) next.armed+=(2-sum); return next;});}} style={{width:"54px"}} />
-
-                    <label style={{fontSize:"0.75rem",color:"#475569"}}>Interceptor:</label>
-                    <input type="number" min={0} max={20} value={blueComp.interceptor} disabled={testRunning}
-                      onChange={e=>{const v=Math.max(0,Math.min(20,+e.target.value||0)); setBlueComp(p=>{const next={...p,interceptor:v}; const sum=Object.values(next).reduce((a,b)=>a+b,0); if(sum<2) next.armed+=(2-sum); return next;});}} style={{width:"54px"}} />
-
-                    <label style={{fontSize:"0.75rem",color:"#475569"}}>Armed int.:</label>
-                    <input type="number" min={0} max={20} value={blueComp.armed_interceptor} disabled={testRunning}
-                      onChange={e=>{const v=Math.max(0,Math.min(20,+e.target.value||0)); setBlueComp(p=>{const next={...p,armed_interceptor:v}; const sum=Object.values(next).reduce((a,b)=>a+b,0); if(sum<2) next.armed+=(2-sum); return next;});}} style={{width:"54px"}} />
+              <div className="sim-comp-grid">
+                <div className="sim-team-box" style={{background:"rgba(37,99,235,0.06)",border:"1px solid rgba(59,130,246,0.2)"}}>
+                  <div className="sim-team-head" style={{color:"#2563eb"}}>Blue</div>
+                  <div style={{overflowX:"auto",WebkitOverflowScrolling:"touch"}}>
+                    <div className="sim-team-row">
+                      <label>Cargo:</label>
+                      <input type="number" min={1} max={20} value={blueComp.cargo} disabled={testRunning}
+                        onChange={e=>{const raw=+e.target.value||1; const v=Math.max(1,Math.min(20,raw)); setBlueComp(p=>({...p,cargo:v}));}} />
+                      <label>Armed:</label>
+                      <input type="number" min={0} max={20} value={blueComp.armed} disabled={testRunning}
+                        onChange={e=>{const v=Math.max(0,Math.min(20,+e.target.value||0)); setBlueComp(p=>({...p,armed:v}));}} />
+                      <label>Interceptor:</label>
+                      <input type="number" min={0} max={20} value={blueComp.interceptor} disabled={testRunning}
+                        onChange={e=>{const v=Math.max(0,Math.min(20,+e.target.value||0)); setBlueComp(p=>({...p,interceptor:v}));}} />
+                      <label>Armed int.:</label>
+                      <input type="number" min={0} max={20} value={blueComp.armed_interceptor} disabled={testRunning}
+                        onChange={e=>{const v=Math.max(0,Math.min(20,+e.target.value||0)); setBlueComp(p=>({...p,armed_interceptor:v}));}} />
+                    </div>
                   </div>
-                  <div style={{marginTop:"6px",fontSize:"0.7rem",color:"#64748b"}}>Total: {blueTotal}</div>
+                  <div className="sim-team-total">Total: {blueTotal}</div>
                 </div>
 
-                <div style={{background:"rgba(220,38,38,0.06)",borderRadius:"6px",padding:"6px 8px",border:"1px solid rgba(248,113,113,0.2)"}}>
-                  <div style={{fontWeight:600,color:"#dc2626",marginBottom:"4px"}}>Red</div>
-                  <div style={{display:"grid",gridTemplateColumns:"auto 1fr",rowGap:"3px",columnGap:"8px"}}>
-                    <label style={{fontSize:"0.75rem",color:"#475569"}}>Cargo:</label>
-                    <input type="number" min={0} max={20} value={redComp.cargo} disabled={testRunning}
-                      onChange={e=>{const v=Math.max(0,Math.min(20,+e.target.value||0)); setRedComp(p=>{const next={...p,cargo:v}; const sum=Object.values(next).reduce((a,b)=>a+b,0); if(sum<2) next.armed+=(2-sum); return next;});}} style={{width:"54px"}} />
-
-                    <label style={{fontSize:"0.75rem",color:"#475569"}}>Armed:</label>
-                    <input type="number" min={0} max={20} value={redComp.armed} disabled={testRunning}
-                      onChange={e=>{const v=Math.max(0,Math.min(20,+e.target.value||0)); setRedComp(p=>{const next={...p,armed:v}; const sum=Object.values(next).reduce((a,b)=>a+b,0); if(sum<2) next.armed+=(2-sum); return next;});}} style={{width:"54px"}} />
-
-                    <label style={{fontSize:"0.75rem",color:"#475569"}}>Interceptor:</label>
-                    <input type="number" min={0} max={20} value={redComp.interceptor} disabled={testRunning}
-                      onChange={e=>{const v=Math.max(0,Math.min(20,+e.target.value||0)); setRedComp(p=>{const next={...p,interceptor:v}; const sum=Object.values(next).reduce((a,b)=>a+b,0); if(sum<2) next.armed+=(2-sum); return next;});}} style={{width:"54px"}} />
-
-                    <label style={{fontSize:"0.75rem",color:"#475569"}}>Armed int.:</label>
-                    <input type="number" min={0} max={20} value={redComp.armed_interceptor} disabled={testRunning}
-                      onChange={e=>{const v=Math.max(0,Math.min(20,+e.target.value||0)); setRedComp(p=>{const next={...p,armed_interceptor:v}; const sum=Object.values(next).reduce((a,b)=>a+b,0); if(sum<2) next.armed+=(2-sum); return next;});}} style={{width:"54px"}} />
+                <div className="sim-team-box" style={{background:"rgba(220,38,38,0.06)",border:"1px solid rgba(248,113,113,0.2)"}}>
+                  <div className="sim-team-head" style={{color:"#dc2626"}}>Red</div>
+                  <div style={{overflowX:"auto",WebkitOverflowScrolling:"touch"}}>
+                    <div className="sim-team-row">
+                      <label>Cargo:</label>
+                      <input type="number" min={0} max={20} value={redComp.cargo} disabled={testRunning}
+                        onChange={e=>{const v=Math.max(0,Math.min(20,+e.target.value||0)); setRedComp(p=>{const next={...p,cargo:v}; const sum=Object.values(next).reduce((a,b)=>a+b,0); if(sum<2) next.armed+=(2-sum); return next;});}} />
+                      <label>Armed:</label>
+                      <input type="number" min={0} max={20} value={redComp.armed} disabled={testRunning}
+                        onChange={e=>{const v=Math.max(0,Math.min(20,+e.target.value||0)); setRedComp(p=>{const next={...p,armed:v}; const sum=Object.values(next).reduce((a,b)=>a+b,0); if(sum<2) next.armed+=(2-sum); return next;});}} />
+                      <label>Interceptor:</label>
+                      <input type="number" min={0} max={20} value={redComp.interceptor} disabled={testRunning}
+                        onChange={e=>{const v=Math.max(0,Math.min(20,+e.target.value||0)); setRedComp(p=>{const next={...p,interceptor:v}; const sum=Object.values(next).reduce((a,b)=>a+b,0); if(sum<2) next.armed+=(2-sum); return next;});}} />
+                      <label>Armed int.:</label>
+                      <input type="number" min={0} max={20} value={redComp.armed_interceptor} disabled={testRunning}
+                        onChange={e=>{const v=Math.max(0,Math.min(20,+e.target.value||0)); setRedComp(p=>{const next={...p,armed_interceptor:v}; const sum=Object.values(next).reduce((a,b)=>a+b,0); if(sum<2) next.armed+=(2-sum); return next;});}} />
+                    </div>
                   </div>
-                  <div style={{marginTop:"6px",fontSize:"0.7rem",color:"#64748b"}}>Total: {redTotal}</div>
+                  <div className="sim-team-total">Total: {redTotal}</div>
+                </div>
+
+                <div className="sim-team-box sim-settings-box" style={{background:"rgba(15,23,42,0.03)",border:"1px solid #cbd5e1"}}>
+                  <div className="sim-team-head" style={{color:"#334155"}}>Simulation</div>
+                  <div className="sim-settings-inline">
+                    <label>
+                      <span>Steps</span>
+                      <input type="number" min={100} max={5000} step={100} value={simSteps} disabled={testRunning} onChange={e=>setSimSteps(Math.max(100,+e.target.value||1000))} />
+                    </label>
+                    <label className="speed-row">
+                      <span>Speed</span>
+                      <span style={{display:"flex",alignItems:"center",gap:"4px"}}>
+                        <input type="range" min={0.25} max={32} step={0.25} value={simSpeed} style={{width:"78px"}} onInput={e=>{const v=+e.target.value;setSimSpeed(v);socketRef.current?.emit("test_set_speed",{speed:v});}} />
+                        <span style={{minWidth:"30px"}}>{simSpeed}x</span>
+                      </span>
+                    </label>
+                  </div>
+                  <label style={{justifyContent:"flex-start",gap:"6px",marginBottom:0}}>
+                    <input type="checkbox" checked={useBest} disabled={testRunning} onChange={e=>setUseBest(e.target.checked)} />
+                    <span>Best weights</span>
+                  </label>
                 </div>
               </div>
               <div className="controls">
-                <label>Steps: <input type="number" min={100} max={5000} step={100} value={simSteps} disabled={testRunning} onChange={e=>setSimSteps(Math.max(100,+e.target.value||1000))} style={{width:"68px"}} /></label>
-                <label>Speed: <input type="range" min={0.25} max={32} step={0.25} value={simSpeed} style={{width:"80px"}} onInput={e=>{const v=+e.target.value;setSimSpeed(v);socketRef.current?.emit("test_set_speed",{speed:v});}} /> <span style={{minWidth:"32px"}}>{simSpeed}x</span></label>
-                <label><input type="checkbox" checked={useBest} disabled={testRunning} onChange={e=>setUseBest(e.target.checked)} /> Best weights</label>
-              </div>
-              <div className="controls">
-                <button className="btn-blue" onClick={handleStartSim} disabled={simFinished} style={{opacity:simFinished?0.5:1}}>
+                <button className="btn-blue" onClick={handleStartSim}>
                   {testRunning ? (testPaused?"▶ Resume":"⏸ Pause") : (lastState?"Start Battle":"Create Arena")}
                 </button>
                 <button className="btn-outline" onClick={handleReset}>{testRunning?"Stop":"Reset"}</button>
@@ -804,53 +2021,102 @@
 
               <div className="sim-canvas-row">
                 <div className="canvas-wrapper" ref={wrapperRef}>
-                  <canvas id="sim-canvas" ref={canvasRef}></canvas>
-                  {hoveredDrone && testRunning && lastState && (
-                    <div className="drone-tooltip" style={{left:tooltipPos.x+14,top:tooltipPos.y+14}}>
-                      <b>{hoveredDrone}</b> ({lastState.teams?.[hoveredDrone]||"?"})
-                      {lastState.is_master?.[hoveredDrone] ? " ★ MASTER" : ""}
-                      <br/>Type: {lastState.drone_types?.[hoveredDrone] || "?"}
-                      <br/>Ammo: {lastState.ammo?.[hoveredDrone] ?? "?"}/30
-                      <br/>Energy: {((lastState.energy?.[hoveredDrone]??0)*100).toFixed(0)}%
-                      <br/>Authorized: {lastState.authorized?.[hoveredDrone] ? "Yes" : "No"}
-                      <br/>Kills: {lastState.cumulative_kills?.[hoveredDrone] ?? 0}
-                      <br/>Reward: {(lastState.cumulative_reward?.[hoveredDrone]??0).toFixed(1)}
+                  <div ref={battle3dMountRef} className="battle-3d-mount" />
+                  {!!simError && (
+                    <div style={{
+                      position:"absolute", top:8, left:"50%", transform:"translateX(-50%)",
+                      zIndex:5, pointerEvents:"none",
+                      background:"rgba(127,29,29,0.92)", color:"#fee2e2",
+                      border:"1px solid rgba(248,113,113,0.5)", borderRadius:"8px",
+                      padding:"6px 10px", fontSize:"0.8rem", fontWeight:600,
+                    }}>
+                      {simError}
                     </div>
                   )}
+                  {lastState?.game_over && (
+                    <div
+                      style={{
+                        position: "absolute",
+                        inset: 0,
+                        zIndex: 4,
+                        display: "flex",
+                        alignItems: "center",
+                        justifyContent: "center",
+                        pointerEvents: "none",
+                        background:
+                          lastState?.winner === "blue"
+                            ? "rgba(37,99,235,0.18)"
+                            : lastState?.winner === "red"
+                              ? "rgba(220,38,38,0.18)"
+                              : "rgba(51,65,85,0.18)",
+                      }}
+                    >
+                      <div
+                        style={{
+                          fontSize: "clamp(30px, 7vw, 72px)",
+                          fontWeight: 900,
+                          letterSpacing: "0.08em",
+                          color:
+                            lastState?.winner === "blue"
+                              ? "#1d4ed8"
+                              : lastState?.winner === "red"
+                                ? "#b91c1c"
+                                : "#334155",
+                          textShadow: "0 2px 12px rgba(255,255,255,0.9)",
+                        }}
+                      >
+                        {lastState?.winner === "draw"
+                          ? "DRAW"
+                          : `${(lastState?.winner || "").toUpperCase()} WINS`}
+                      </div>
+                    </div>
+                  )}
+                  <div style={{
+                    position:"absolute", left:8, bottom:8, zIndex:3, pointerEvents:"none",
+                    fontSize:"0.65rem", color:"#0f172a", textShadow:"0 1px 2px rgba(255,255,255,0.85)",
+                    maxWidth:"calc(100% - 14px)", lineHeight:1.35,
+                  }}>
+                    3D arena · left-drag orbit · scroll zoom · right-drag pan (does not move units)<br/>
+                    <span style={{opacity:0.85}}>Use mini-map in stats panel to drag drones & objectives (XY only; Z unchanged)</span>
+                  </div>
                 </div>
                 <div className="stats-pane">
+                  <canvas id="sim-canvas" ref={canvasRef} className="radar-overlay"></canvas>
                   <h4>Battle Stats</h4>
                   {lastState ? (
                     <dl>
                       <dt>Step</dt><dd>{lastState.step??0}</dd>
-                      <dt>Blue alive</dt><dd>{blueAlive} / {bCount}</dd>
-                      <dt>Red alive</dt><dd>{redAlive} / {rCount}</dd>
-                      <dt>Blue kills</dt><dd>{blueKills}</dd>
-                      <dt>Red kills</dt><dd>{redKills}</dd>
                       <dt>Blue master</dt><dd style={{color:"#2563eb"}}>{Object.entries(lastState.is_master||{}).find(([k,v])=>v&&lastState.teams?.[k]==="blue")?.[0]||"none"}</dd>
                       <dt>Red master</dt><dd style={{color:"#dc2626"}}>{Object.entries(lastState.is_master||{}).find(([k,v])=>v&&lastState.teams?.[k]==="red")?.[0]||"none"}</dd>
                       <dt>Winner</dt><dd>{lastState.game_over ? (lastState.winner==="draw"?"Draw":(lastState.winner||"?").toUpperCase()) : "—"}</dd>
                     </dl>
                   ) : <p style={{color:"#94a3b8",margin:0}}>Create arena to begin.</p>}
 
-                  {hoveredDrone && lastState && (
-                    <div style={{marginTop:"12px",borderTop:"1px solid #e2e8f0",paddingTop:"10px"}}>
-                      <h4>{hoveredDrone} {lastState.is_master?.[hoveredDrone]?"★":""}</h4>
-                      <dl>
-                        <dt>Team</dt><dd style={{color:lastState.teams?.[hoveredDrone]==="blue"?"#2563eb":"#dc2626"}}>{(lastState.teams?.[hoveredDrone]||"?").toUpperCase()}</dd>
-                        <dt>Type</dt><dd>{lastState.drone_types?.[hoveredDrone]||"?"}</dd>
-                        <dt>Alive</dt><dd>{lastState.alive?.[hoveredDrone]?"Yes":"No"}</dd>
-                        <dt>Ammo</dt><dd>{lastState.ammo?.[hoveredDrone]??0} / 30</dd>
-                        <dt>Energy</dt><dd>{((lastState.energy?.[hoveredDrone]??0)*100).toFixed(0)}%</dd>
-                        <dt>Authorized</dt><dd>{lastState.authorized?.[hoveredDrone]?"✓":"✗"}</dd>
-                        <dt>Kills</dt><dd>{lastState.cumulative_kills?.[hoveredDrone]??0}</dd>
-                        <dt>Shots fired</dt><dd>{lastState.shots_fired?.[hoveredDrone]??0}</dd>
-                        <dt>Shots hit</dt><dd>{lastState.shots_hit?.[hoveredDrone]??0}</dd>
-                        <dt>Distance</dt><dd>{(lastState.distance_traveled?.[hoveredDrone]??0).toFixed(0)}m</dd>
-                        <dt>Cum. reward</dt><dd>{(lastState.cumulative_reward?.[hoveredDrone]??0).toFixed(1)}</dd>
-                      </dl>
-                      <h4 style={{marginTop:"10px"}}>Perception Map</h4>
-                      <canvas ref={perceptionCanvasRef} width={220} height={220} className="perception-canvas" />
+                  {(selectedDrone || hoveredDrone) && lastState && (
+                    <div style={{marginTop:"8px",borderTop:"1px solid #e2e8f0",paddingTop:"8px"}}>
+                      {(() => {
+                        const id = selectedDrone || hoveredDrone;
+                        return (
+                          <>
+                            <h4>{id} {lastState.is_master?.[id]?"★":""}</h4>
+                            <dl className="drone-detail-dl">
+                              <dt>Team</dt><dd style={{color:lastState.teams?.[id]==="blue"?"#2563eb":"#dc2626"}}>{(lastState.teams?.[id]||"?").toUpperCase()}</dd>
+                              <dt>Type</dt><dd>{lastState.drone_types?.[id]||"?"}</dd>
+                              <dt>Alive</dt><dd>{lastState.alive?.[id]?"Yes":"No"}</dd>
+                              <dt>Altitude</dt><dd>{(() => { const p = lastState.positions?.[id]; const z = (p && p.length > 2) ? Number(p[2]) : 0; return `${z.toFixed(1)} m`; })()}</dd>
+                              <dt>Ammo</dt><dd>{lastState.ammo?.[id]??0} / 50</dd>
+                              <dt>Energy</dt><dd>{((lastState.energy?.[id]??0)*100).toFixed(0)}%</dd>
+                              <dt>Kills</dt><dd>{lastState.cumulative_kills?.[id]??0}</dd>
+                              <dt>Shots fired</dt><dd>{lastState.shots_fired?.[id]??0}</dd>
+                              <dt>Shots hit</dt><dd>{lastState.shots_hit?.[id]??0}</dd>
+                              <dt>Distance</dt><dd>{(lastState.distance_traveled?.[id]??0).toFixed(0)}m</dd>
+                              <dt>Cum. reward</dt><dd>{(lastState.cumulative_reward?.[id]??0).toFixed(1)}</dd>
+                            </dl>
+                            <h4 style={{marginTop:"10px"}}>Perception Map</h4>
+                            <canvas ref={perceptionCanvasRef} width={220} height={220} className="perception-canvas" />
+                          </>
+                        );
+                      })()}
                     </div>
                   )}
                 </div>

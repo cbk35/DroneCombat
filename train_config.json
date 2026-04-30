@@ -1,1 +1,1 @@
-{"train_mode": "rllib", "team_size": 5, "max_steps": 100}
+{"train_mode": "rllib", "team_size": 10, "max_steps": 550}

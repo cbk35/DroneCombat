@@ -5,6 +5,8 @@ import json
 import os
 import pickle
 from datetime import datetime
+import re
+import signal
 import subprocess
 import sys
 import threading
@@ -32,6 +34,21 @@ _training_log_last_iter = -1
 MAX_TRAINING_LOG_HISTORY = 100
 
 
+def _validate_sim_composition(data: dict) -> str | None:
+    comp = data.get("composition")
+    if not isinstance(comp, dict):
+        return None
+    blue = comp.get("blue") if isinstance(comp.get("blue"), dict) else {}
+    red = comp.get("red") if isinstance(comp.get("red"), dict) else {}
+    blue_cargo = int(blue.get("cargo", 0) or 0)
+    red_total = int(sum(int(red.get(k, 0) or 0) for k in ("cargo", "armed", "interceptor", "armed_interceptor")))
+    if blue_cargo <= 0:
+        return "Simulation requires at least one blue cargo drone."
+    if red_total <= 0:
+        return "Simulation requires at least one red drone."
+    return None
+
+
 def _remove_weights_on_exit():
     if os.path.exists(_WEIGHTS_PATH):
         try:
@@ -44,12 +61,12 @@ atexit.register(_remove_weights_on_exit)
 
 
 class TrainingManager:
-    def __init__(self, team_size: int = 5):
+    def __init__(self, team_size: int = 10):
         try:
             if os.path.exists(_CONFIG_PATH):
                 with open(_CONFIG_PATH, "r") as f:
                     cfg = json.load(f)
-                self.team_size = max(2, min(20, int(cfg.get("team_size", team_size))))
+                self.team_size = max(2, min(40, int(cfg.get("team_size", team_size))))
             else:
                 self.team_size = team_size
         except Exception:
@@ -65,11 +82,78 @@ class TrainingManager:
         self._test_kill_lock = threading.Lock()
         self._test_speed: float = 1.0
         self._test_speed_lock = threading.Lock()
+        self._test_env = None
+        self._test_env_lock = threading.Lock()
         self._train_started_at: float | None = None
         self._train_canceled: bool = False
 
+        # Prevent stale workers from previous app runs interleaving logs.
+        # (The UI can still show "double training" if old train_worker.py
+        # processes are left running.)
+        self._kill_stale_training_workers()
+
+    def _kill_stale_training_workers(self):
+        """
+        Kill any existing train_worker.py processes.
+
+        This is intentionally aggressive to ensure the training UI and
+        progress files only reflect a single active training run.
+        """
+        try:
+            ps = subprocess.check_output(["ps", "aux"], text=True)
+        except Exception:
+            return
+
+        current_pid = self._train_proc.pid if self._train_proc is not None else None
+        pids_to_kill: list[int] = []
+        for line in ps.splitlines():
+            if "train_worker.py" not in line:
+                continue
+            # `ps aux` format: USER PID %CPU %MEM ... so PID is token #2.
+            m = re.match(r"^\S+\s+(\d+)\s+", line)
+            if not m:
+                continue
+            try:
+                pid = int(m.group(1))
+            except ValueError:
+                continue
+            if current_pid is not None and pid == current_pid:
+                continue
+            pids_to_kill.append(pid)
+
+        if not pids_to_kill:
+            return
+
+        # First try SIGTERM.
+        for pid in sorted(set(pids_to_kill)):
+            try:
+                os.kill(pid, signal.SIGTERM)
+            except ProcessLookupError:
+                pass
+            except Exception:
+                pass
+
+        time.sleep(1.0)
+
+        # Force-kill any remaining.
+        for pid in sorted(set(pids_to_kill)):
+            if current_pid is not None and pid == current_pid:
+                continue
+            try:
+                os.kill(pid, 0)  # check existence
+            except ProcessLookupError:
+                continue
+            except Exception:
+                continue
+            try:
+                os.kill(pid, signal.SIGKILL)
+            except ProcessLookupError:
+                pass
+            except Exception:
+                pass
+
     def _load_config(self) -> dict:
-        defaults = {"train_mode": "rllib", "team_size": 5, "max_steps": 500}
+        defaults = {"train_mode": "rllib", "team_size": 10, "max_steps": 500}
         try:
             if os.path.exists(_CONFIG_PATH):
                 with open(_CONFIG_PATH, "r") as f:
@@ -86,14 +170,14 @@ class TrainingManager:
         cfg = self._load_config()
         return {
             "train_mode": "rllib",
-            "team_size": int(cfg.get("team_size", 5)),
+            "team_size": int(cfg.get("team_size", 10)),
             "max_steps": int(cfg.get("max_steps", 500)),
         }
 
     def set_train_config(self, team_size=None, max_steps=None):
         cfg = self._load_config()
         if team_size is not None:
-            cfg["team_size"] = max(2, min(20, int(team_size)))
+            cfg["team_size"] = max(2, min(40, int(team_size)))
             self.team_size = cfg["team_size"]
         if max_steps is not None:
             cfg["max_steps"] = max(50, min(10000, int(max_steps)))
@@ -102,6 +186,8 @@ class TrainingManager:
     def start_training(self):
         if self._train_running.is_set():
             return
+        # Ensure no old workers are running (prevents interleaved logs).
+        self._kill_stale_training_workers()
         if self._train_proc is not None and self._train_proc.poll() is None:
             self._train_proc.kill()
             try:
@@ -187,9 +273,13 @@ class TrainingManager:
             try:
                 self._train_proc.wait(timeout=10)
             except subprocess.TimeoutExpired:
-                self._train_proc.kill()
-                self._train_proc.wait(timeout=5)
+                # Guard against races where _train_proc might get nulled.
+                if self._train_proc is not None:
+                    self._train_proc.kill()
+                    self._train_proc.wait(timeout=5)
         self._train_proc = None
+        # Best-effort cleanup: ensure there isn't an orphan train_worker.
+        self._kill_stale_training_workers()
 
         if app.socketio is not None:
             try:
@@ -298,6 +388,8 @@ class TrainingManager:
                     "timesteps_total": int(p.get("timesteps_total", 0)),
                     "best_iteration": int(p.get("best_iteration", 0)),
                     "best_episode_reward_mean": float(p.get("best_episode_reward_mean", 0)),
+                    "best_episodes_total": int(p.get("best_episodes_total", 0)),
+                    "best_timesteps_total": int(p.get("best_timesteps_total", 0)),
                 }
         except Exception:
             pass
@@ -377,8 +469,14 @@ def import_model_route():
 @flask_app.route("/test/create", methods=["POST"])
 def test_create_route():
     data = request.json or {}
-    if not manager.has_trained_weights():
-        return jsonify({"status": "error", "message": "No trained weights yet."}), 400
+    comp_err = _validate_sim_composition(data)
+    if comp_err:
+        return jsonify({"status": "error", "message": comp_err}), 400
+    # Arena creation should work when either current or best snapshot exists.
+    # This keeps "Best weights" simulation functional after app restarts where
+    # only the best checkpoint may remain on disk.
+    if not (manager.has_trained_weights() or manager.has_best_weights()):
+        return jsonify({"status": "error", "message": "No trained or best weights yet."}), 400
     env_cfg = {
         "max_steps": 2000,
         "base_lifetime_sec": float(data.get("base_lifetime_sec", 1200)),
@@ -396,8 +494,14 @@ def test_create_route():
 @flask_app.route("/test/run", methods=["POST"])
 def run_test_route():
     data = request.json or {}
+    comp_err = _validate_sim_composition(data)
+    if comp_err:
+        return jsonify({"status": "error", "message": comp_err}), 400
     num_steps = int(data.get("steps", 1000))
     base_lifetime = float(data.get("base_lifetime_sec", 1200))
+    initial_positions = data.get("initial_positions")
+    initial_flag_position = data.get("initial_flag_position")
+    initial_targets = data.get("initial_targets")
     use_best = bool(data.get("use_best_weights", False))
     with manager._test_speed_lock:
         manager._test_speed = max(0.25, min(32, float(data.get("speed", 1.0))))
@@ -405,7 +509,11 @@ def run_test_route():
     if use_best and not manager.has_best_weights():
         return jsonify({"status": "error", "message": "No best weights."}), 400
     if not use_best and not manager.has_trained_weights():
-        return jsonify({"status": "error", "message": "No trained weights."}), 400
+        # Be resilient for cases where latest weights were removed but best snapshot exists.
+        if manager.has_best_weights():
+            use_best = True
+        else:
+            return jsonify({"status": "error", "message": "No trained weights."}), 400
 
     weights = manager.snapshot_best_weights() if use_best else manager.snapshot_weights()
     if not weights:
@@ -426,24 +534,126 @@ def run_test_route():
         manager._test_kill_requests.clear()
 
     origin_stats = manager.get_last_train_stats()
+    snapshot_episodes = int(
+        origin_stats.get("best_episodes_total", 0)
+        if use_best
+        else origin_stats.get("episodes_total", 0)
+    )
+    snapshot_timesteps = int(
+        origin_stats.get("best_timesteps_total", 0)
+        if use_best
+        else origin_stats.get("timesteps_total", 0)
+    )
     if app.socketio is not None:
         app.socketio.start_background_task(
             _run_test_simulation, weights, num_steps, env_cfg,
-            origin_stats)
+            origin_stats, initial_positions, initial_flag_position, initial_targets)
         app.socketio.emit("test_start", {
-            "episodes_total": origin_stats.get("episodes_total", 0),
-            "timesteps_total": origin_stats.get("timesteps_total", 0),
+            "episodes_total": snapshot_episodes,
+            "timesteps_total": snapshot_timesteps,
+            "snapshot_source": "best" if use_best else "latest",
         })
-    return jsonify({"status": "test_started"})
+    return jsonify({"status": "test_started", "snapshot_source": "best" if use_best else "latest"})
 
 
-def _run_test_simulation(weights, num_steps, env_cfg, origin_stats):
+def _run_test_simulation(
+    weights,
+    num_steps,
+    env_cfg,
+    origin_stats,
+    initial_positions=None,
+    initial_flag_position=None,
+    initial_targets=None,
+):
     from models.dogfight_inference import StandaloneDogfightPolicy
     try:
         device = "cuda" if torch.cuda.is_available() else "cpu"
         policy = StandaloneDogfightPolicy(weights, device=device)
         env = DogfightEnv(env_cfg)
         obs, _ = env.reset()
+        with manager._test_env_lock:
+            manager._test_env = env
+
+        # Apply user-dragged initial positions (world coordinates).
+        # This ensures the simulation starts from the same configuration we show in the UI.
+        if isinstance(initial_positions, dict):
+            for aid, p in initial_positions.items():
+                if aid not in env.positions:
+                    continue
+                if not (isinstance(p, (list, tuple)) and len(p) >= 2):
+                    continue
+                try:
+                    x = float(p[0])
+                    y = float(p[1])
+                    z = float(p[2]) if len(p) > 2 else float(env.positions[aid][2])
+                except Exception:
+                    continue
+                x = max(0.0, min(float(env.field_size_x), x))
+                y = max(0.0, min(float(env.field_size_y), y))
+                z = max(0.0, min(float(env.field_size_z), z))
+                env.positions[aid] = np.array([x, y, z], dtype=np.float32)
+                env.velocities[aid] = np.zeros(3, dtype=np.float32)
+
+        # Apply user-dragged objective positions (world coordinates).
+        def _apply_targets_from_ui(flag_pos, targets_list):
+            margin_xy = max(5.0, float(getattr(env, "CONVOY_TARGET_RADIUS", 10.0)))
+            fx_max = float(getattr(env, "field_size_x", env.field_size))
+            fy_max = float(getattr(env, "field_size_y", env.field_size))
+            fz_max = float(getattr(env, "field_size_z", 400.0))
+            margin_z = max(8.0, fz_max * 0.02)
+
+            def _clip_xy(x: float, y: float) -> tuple[float, float]:
+                return (
+                    max(margin_xy, min(fx_max - margin_xy, x)),
+                    max(margin_xy, min(fy_max - margin_xy, y)),
+                )
+
+            def _clip_z(z0: float) -> float:
+                return max(margin_z, min(fz_max - margin_z, z0))
+
+            if isinstance(targets_list, list) and len(targets_list) > 0 and hasattr(env, "target_positions"):
+                n = min(int(getattr(env, "num_targets", 1)), len(targets_list), int(env.target_positions.shape[0]))
+                for i in range(n):
+                    tp = targets_list[i]
+                    if not (isinstance(tp, (list, tuple)) and len(tp) >= 2):
+                        continue
+                    fx, fy = _clip_xy(float(tp[0]), float(tp[1]))
+                    fz = _clip_z(float(tp[2]) if len(tp) > 2 else float(env.target_positions[i, 2]))
+                    env.target_positions[i] = np.array([fx, fy, fz], dtype=np.float32)
+                env.target_pos = env.target_positions[0].copy()
+            elif (
+                isinstance(flag_pos, (list, tuple))
+                and len(flag_pos) >= 2
+                and hasattr(env, "target_pos")
+                and env.target_pos is not None
+            ):
+                try:
+                    fx, fy = _clip_xy(float(flag_pos[0]), float(flag_pos[1]))
+                    fz = _clip_z(float(flag_pos[2]) if len(flag_pos) > 2 else float(env.target_positions[0, 2]))
+                    env.target_positions[0] = np.array([fx, fy, fz], dtype=np.float32)
+                    env.target_pos = env.target_positions[0].copy()
+                except Exception:
+                    pass
+
+        _apply_targets_from_ui(initial_flag_position, initial_targets)
+
+        if hasattr(env, "_blue_cargo_ids") and hasattr(env, "_prev_target_dist"):
+            for cid in env._blue_cargo_ids:
+                if hasattr(env, "_is_alive") and env._is_alive(cid) and cid in env.positions:
+                    nav = env._closest_on_assigned_cylinder(cid, env.positions[cid])
+                    if nav is not None:
+                        env._prev_target_dist[cid] = float(np.linalg.norm(env.positions[cid] - nav))
+            for aid in env.blue_ids:
+                if env.drone_types.get(aid) == "cargo":
+                    continue
+                if hasattr(env, "_is_alive") and env._is_alive(aid) and aid in env.positions:
+                    g2 = env._nearest_escort_goal_point(env.positions[aid])
+                    if g2 is not None:
+                        env._prev_target_dist[aid] = float(np.linalg.norm(env.positions[aid] - g2))
+
+        state0 = env.get_state_for_viz()
+        if app.socketio:
+            app.socketio.emit("test_state", state0)
 
         aborted = False
         for step in range(num_steps):
@@ -474,12 +684,15 @@ def _run_test_simulation(weights, num_steps, env_cfg, origin_stats):
             if manager._test_paused and env._game_over:
                 break
 
+            # Simulation contract: only red is policy-controlled; blue is scripted by env.
             actions = {}
             for aid, a_obs in obs.items():
+                if not str(aid).startswith("red"):
+                    continue
                 if not env._is_alive(aid):
-                    actions[aid] = np.array([0.0, 0.0, 0.0], dtype=np.float32)
+                    actions[aid] = np.array([0.0, 0.0, 0.0, 0.0], dtype=np.float32)
                 else:
-                    actions[aid] = policy.act(a_obs)
+                    actions[aid] = policy.act(a_obs, aid)
 
             obs, rewards, terminateds, _, _ = env.step(actions)
             state = env.get_state_for_viz()
@@ -501,11 +714,15 @@ def _run_test_simulation(weights, num_steps, env_cfg, origin_stats):
                 elapsed += chunk
 
         if app.socketio:
+            with manager._test_env_lock:
+                manager._test_env = None
             app.socketio.emit("test_done", {"done": True, "aborted": aborted})
     except Exception as e:
         print(f"[TEST ERROR] {e!r}")
         traceback.print_exc()
         if app.socketio:
+            with manager._test_env_lock:
+                manager._test_env = None
             app.socketio.emit("test_done", {"done": True, "aborted": True})
 
 
@@ -563,6 +780,69 @@ def on_test_set_speed(data):
     if spd is not None:
         with manager._test_speed_lock:
             manager._test_speed = max(0.25, min(32, float(spd)))
+
+
+@app.socketio.on("test_set_target")
+def on_test_set_target(data):
+    """
+    Update convoy target position while the simulation is paused.
+    UI sends world coordinates for the target/flag.
+    """
+    if not isinstance(data, dict):
+        return
+    if not manager._test_paused:
+        return
+    pos = data.get("target_position") or data.get("target_pos")
+    if not (isinstance(pos, (list, tuple)) and len(pos) >= 2):
+        return
+
+    try:
+        fx = float(pos[0])
+        fy = float(pos[1])
+        tidx = int(data.get("target_index", data.get("target_idx", 0)))
+    except Exception:
+        return
+
+    with manager._test_env_lock:
+        env = manager._test_env
+    if env is None or not hasattr(env, "target_positions"):
+        return
+
+    try:
+        margin_xy = max(5.0, float(getattr(env, "CONVOY_TARGET_RADIUS", 10.0)))
+        fx_max = float(getattr(env, "field_size_x", env.field_size))
+        fy_max = float(getattr(env, "field_size_y", env.field_size))
+        fz_max = float(getattr(env, "field_size_z", 400.0))
+        margin_z = max(8.0, fz_max * 0.02)
+        fx = max(margin_xy, min(fx_max - margin_xy, fx))
+        fy = max(margin_xy, min(fy_max - margin_xy, fy))
+        nt = int(getattr(env, "num_targets", 1))
+        if tidx < 0 or tidx >= nt:
+            tidx = 0
+        fz = float(pos[2]) if len(pos) > 2 else float(env.target_positions[tidx, 2])
+        fz = max(margin_z, min(fz_max - margin_z, fz))
+        env.target_positions[tidx] = np.array([fx, fy, fz], dtype=np.float32)
+        env.target_pos = env.target_positions[0].copy()
+
+        if hasattr(env, "_blue_cargo_ids") and hasattr(env, "_prev_target_dist"):
+            for cid in env._blue_cargo_ids:
+                if hasattr(env, "_is_alive") and env._is_alive(cid) and cid in env.positions:
+                    nav = env._closest_on_assigned_cylinder(cid, env.positions[cid])
+                    if nav is not None:
+                        env._prev_target_dist[cid] = float(np.linalg.norm(env.positions[cid] - nav))
+            for aid in env.blue_ids:
+                if env.drone_types.get(aid) == "cargo":
+                    continue
+                if hasattr(env, "_is_alive") and env._is_alive(aid) and aid in env.positions:
+                    g2 = env._nearest_escort_goal_point(env.positions[aid])
+                    if g2 is not None:
+                        env._prev_target_dist[aid] = float(np.linalg.norm(env.positions[aid] - g2))
+
+        if app.socketio:
+            app.socketio.emit("test_state", env.get_state_for_viz())
+    except Exception:
+        # Keep server alive even if env update fails.
+        return
 
 
 def main():

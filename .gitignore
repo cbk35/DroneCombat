@@ -9,6 +9,8 @@ __pycache__/
 # Training artifacts
 train_progress.json
 train_weights.pkl
+train_weights_best.pkl
+train_curriculum.json
 train_stop.flag
 
 # Tunnel binaries (install separately)

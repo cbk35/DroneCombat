@@ -8,10 +8,19 @@ import os
 import pickle
 import sys
 import time
+import math
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 
 import numpy as np
+
+
+def _safe_float(value, default: float = 0.0) -> float:
+    try:
+        f = float(value)
+    except (TypeError, ValueError):
+        return float(default)
+    return f if math.isfinite(f) else float(default)
 
 
 def _run_rllib(data_dir: str, team_size: int, max_steps: int,
@@ -29,23 +38,92 @@ def _run_rllib(data_dir: str, team_size: int, max_steps: int,
     import os as _os
     _os.environ.setdefault("RAY_RESULTS", "/tmp/ray_results")
 
+    # By default this will start a local Ray runtime on the machine where
+    # the Flask server runs. To run training on a remote GPU cluster, set
+    # `SWARMCON_RAY_ADDRESS` to the Ray head address (e.g. "HOST:6379")
+    # so we connect instead of starting local Ray.
     if not ray.is_initialized():
-        ray.init(ignore_reinit_error=True, include_dashboard=False, log_to_driver=False,
-                 _temp_dir="/tmp/ray")
+        ray_address = os.environ.get("SWARMCON_RAY_ADDRESS") or os.environ.get("RAY_ADDRESS")
+        if ray_address:
+            print(f"[WORKER] Connecting to remote Ray at: {ray_address}", flush=True)
+            ray.init(
+                address=ray_address,
+                ignore_reinit_error=True,
+                include_dashboard=False,
+                log_to_driver=False,
+                _temp_dir="/tmp/ray",
+            )
+        else:
+            print("[WORKER] Starting local Ray runtime (no SWARMCON_RAY_ADDRESS set).", flush=True)
+            ray.init(
+                ignore_reinit_error=True,
+                include_dashboard=False,
+                log_to_driver=False,
+                _temp_dir="/tmp/ray",
+            )
 
     import torch
     use_gpu = torch.cuda.is_available()
     device_name = torch.cuda.get_device_name(0) if use_gpu else "CPU"
     print(f"[WORKER] Device: {device_name}", flush=True)
 
+    curriculum_path = os.path.join(data_dir, "train_curriculum.json")
+
+    # UI team_size is interpreted as TOTAL agents; split evenly across teams.
+    total_agents = max(2, int(team_size))
+    per_team = max(1, total_agents // 2)
+    total_agents = per_team * 2
+
+    def _curriculum_active_red(iteration: int) -> int:
+        _ = iteration
+        # Fixed lineup mode: keep all red drones active.
+        return per_team
+
+    # Training composition is fixed by request:
+    # - Blue convoy is cargo-only.
+    # - Red blockade is armed-only.
     env_config = {
-        "team_size": team_size,
-        "randomize_composition": True,
-        # Uniform over drone types each episode.
-        "randomize_type_probs": [0.25, 0.25, 0.25, 0.25],
+        "composition": {
+            "blue": {
+                "cargo": per_team,
+                "armed": 0,
+                "interceptor": 0,
+                "armed_interceptor": 0,
+            },
+            "red": {
+                "cargo": 0,
+                "armed": per_team,
+                "interceptor": 0,
+                "armed_interceptor": 0,
+            },
+        },
         "max_steps": max_steps,
         "reward_scale": 0.1,
+        "num_targets": int(os.environ.get("SWARMCON_NUM_TARGETS", "3")),
+        "curriculum_enabled": False,
+        "curriculum_file": curriculum_path,
     }
+
+    # Keep env team-size settings consistent with fixed composition split.
+    env_config["blue_team_size"] = per_team
+    env_config["red_team_size"] = per_team
+
+    try:
+        with open(curriculum_path, "w") as f:
+            json.dump({
+                "iteration": 1,
+                "active_red_count": _curriculum_active_red(1),
+            }, f)
+    except OSError as e:
+        print(f"[WORKER] Could not write initial curriculum: {e!r}", flush=True)
+
+    # Keep early iterations responsive so UI status updates arrive quickly
+    # instead of sitting at "Starting..." for several minutes.
+    train_batch_size = 800 if use_gpu else 400
+
+    # Train only a shared red policy; blue convoy is scripted in the environment.
+    red_entropy = float(os.environ.get("SWARMCON_RED_ENTROPY_COEFF", "0.012"))
+    red_max_log_std = float(os.environ.get("SWARMCON_RED_MAX_LOG_STD", "0.065"))
 
     config = (
         PPOConfig()
@@ -58,23 +136,43 @@ def _run_rllib(data_dir: str, team_size: int, max_steps: int,
         .api_stack(enable_rl_module_and_learner=False,
                    enable_env_runner_and_connector_v2=False)
         .training(
-            train_batch_size=9600 if use_gpu else 4800,
+            train_batch_size=train_batch_size,
             lr=3e-4,
-            entropy_coeff=0.01,
+            # Baseline entropy for the shared red policy.
+            entropy_coeff=red_entropy,
             grad_clip=1.0,
             vf_clip_param=5000.0,
             model={"custom_model": "DogfightModel",
                    "_disable_preprocessor_api": True},
         )
         .multi_agent(
-            policies={"shared_policy": PolicySpec()},
-            policy_mapping_fn=lambda agent_id, *a, **kw: "shared_policy",
+            policies={
+                "red_policy": PolicySpec(
+                    config={
+                        "entropy_coeff": red_entropy,
+                        "model": {
+                            "custom_model_config": {
+                                "mask_convoy_target_features": True,
+                                "max_log_std": red_max_log_std,
+                            },
+                        },
+                    }
+                ),
+            },
+            policy_mapping_fn=lambda agent_id, *a, **kw: "red_policy",
+            policies_to_train=["red_policy"],
         )
     )
 
-    num_env_runners = 8
+    # Use local sampling by default to avoid remote rollout worker instability in
+    # constrained deployments (worker flaps can cause zero-sample iterations).
+    num_env_runners = 0
     try:
-        config = config.env_runners(num_env_runners=num_env_runners)
+        config = config.env_runners(
+            num_env_runners=num_env_runners,
+            sample_timeout_s=180,
+            rollout_fragment_length=100,
+        )
     except Exception:
         pass
     if use_gpu:
@@ -90,7 +188,14 @@ def _run_rllib(data_dir: str, team_size: int, max_steps: int,
             with open(weights_path, "rb") as f:
                 w = pickle.load(f)
             if isinstance(w, dict) and w.get("_mode") == "rllib":
-                algo.set_weights(w.get("weights", w))
+                loaded = w.get("weights", w)
+                if isinstance(loaded, dict):
+                    # Backward compatibility with older blue/red or shared checkpoints.
+                    if "red_policy" in loaded:
+                        loaded = {"red_policy": loaded["red_policy"]}
+                    elif "shared_policy" in loaded:
+                        loaded = {"red_policy": loaded["shared_policy"]}
+                algo.set_weights(loaded)
                 print("[WORKER] Loaded weights for continue training", flush=True)
         except Exception as e:
             print(f"[WORKER] Could not load weights: {e!r}", flush=True)
@@ -118,12 +223,21 @@ def _run_rllib(data_dir: str, team_size: int, max_steps: int,
     best_weights_path = os.path.join(data_dir, "train_weights_best.pkl")
     iterations_since_best = 0
     AUTO_PAUSE_ITERS = 80
+    ema_reward: float | None = None
+    EMA_ALPHA = 0.2
 
     while True:
         if os.path.exists(stop_path):
             break
 
         iteration += 1
+        active_red = _curriculum_active_red(iteration)
+        try:
+            with open(curriculum_path, "w") as f:
+                json.dump({"iteration": iteration, "active_red_count": active_red}, f)
+        except OSError as e:
+            print(f"[WORKER] Could not write curriculum: {e!r}", flush=True)
+
         try:
             result = algo.train()
         except Exception as e:
@@ -140,7 +254,7 @@ def _run_rllib(data_dir: str, team_size: int, max_steps: int,
         ep_delta = max(0, rl_ep - prev_rl_ep) if rl_ep > 0 else ep_this
         ts_delta = max(0, rl_ts - prev_rl_ts)
         if ep_delta == 0 and ts_delta > 0:
-            steps_per_ep = team_size * 2 * max_steps
+            steps_per_ep = total_agents * max_steps
             ep_delta = max(1, ts_delta // steps_per_ep) if steps_per_ep > 0 else 1
         prev_rl_ep = rl_ep
         prev_rl_ts = rl_ts
@@ -152,18 +266,22 @@ def _run_rllib(data_dir: str, team_size: int, max_steps: int,
         raw_return = 0.0
         from_agent = False
         if isinstance(er, dict):
-            raw_return = float(er.get("episode_return_mean") or
-                               er.get("episode_reward_mean") or 0.0)
-        if raw_return == 0.0:
+            raw_return = _safe_float(
+                er.get("episode_return_mean"),
+                _safe_float(er.get("episode_reward_mean"), 0.0),
+            )
+        if abs(raw_return) <= 1e-12:
             ar = er.get("agent_episode_returns_mean") or {}
             if isinstance(ar, dict) and ar:
-                vals = [float(v) for v in ar.values() if v is not None]
+                vals = [_safe_float(v, float("nan")) for v in ar.values() if v is not None]
+                vals = [v for v in vals if math.isfinite(v)]
                 raw_return = sum(vals) / len(vals) if vals else 0.0
                 from_agent = True
-        if raw_return == 0.0:
-            raw_return = float(result.get("episode_reward_mean") or 0.0)
-        n_agents = team_size * 2
+        if abs(raw_return) <= 1e-12:
+            raw_return = _safe_float(result.get("episode_reward_mean"), 0.0)
+        n_agents = total_agents
         mean_reward = raw_return if from_agent else (raw_return / n_agents if n_agents else raw_return)
+        mean_reward = _safe_float(mean_reward, 0.0)
 
         loss_str = ""
         try:
@@ -173,7 +291,9 @@ def _run_rllib(data_dir: str, team_size: int, max_steps: int,
             stats = ps.get("learner_stats") or ps
             tl = stats.get("total_loss")
             if tl is not None:
-                loss_str = f" loss={float(tl):.3f}"
+                tl_f = _safe_float(tl, float("nan"))
+                if math.isfinite(tl_f):
+                    loss_str = f" loss={tl_f:.3f}"
         except (TypeError, KeyError):
             pass
 
@@ -192,16 +312,22 @@ def _run_rllib(data_dir: str, team_size: int, max_steps: int,
             if best_iteration > 0:
                 iterations_since_best += 1
 
+        if not math.isfinite(mean_reward):
+            mean_reward = 0.0
+        ema_reward = mean_reward if ema_reward is None else (EMA_ALPHA * mean_reward + (1.0 - EMA_ALPHA) * ema_reward)
         log_line = (f"[WORKER] iter={iteration} ep={episodes} ts={timesteps} "
-                    f"envs={num_env_runners} reward_mean={mean_reward:.2f}{loss_str}")
+                    f"envs={num_env_runners} reward_mean={mean_reward:.2f} ema={ema_reward:.2f} "
+                    f"best={best_mean_reward:.2f}{loss_str}")
         progress = {
             "status": "training", "train_mode": "rllib",
             "episodes_total": episodes, "timesteps_total": timesteps,
-            "episode_reward_mean": mean_reward, "iteration": iteration,
-            "best_episode_reward_mean": best_mean_reward,
+            "episode_reward_mean": float(mean_reward), "iteration": iteration,
+            "episode_reward_ema": float(ema_reward),
+            "best_episode_reward_mean": _safe_float(best_mean_reward, 0.0),
             "best_iteration": best_iteration,
             "best_episodes_total": best_episodes,
             "best_timesteps_total": best_timesteps,
+            "curriculum_active_red": active_red,
             "device": device_name, "log_line": log_line,
         }
         with open(progress_path, "w") as f:
@@ -240,7 +366,12 @@ def main():
     if os.path.exists(stop_path):
         os.remove(stop_path)
 
-    print(f"[WORKER] Dogfight PPO  team_size={team_size}  max_steps={max_steps}", flush=True)
+    per_team = max(1, max(2, team_size) // 2)
+    print(
+        f"[WORKER] Dogfight PPO  total_agents={per_team*2}  "
+        f"blue_team={per_team}  red_team={per_team}  max_steps={max_steps}",
+        flush=True,
+    )
     _run_rllib(data_dir, team_size, max_steps, progress_path, weights_path, stop_path)
 
     canceled_flag = os.path.join(data_dir, "train_canceled.flag")

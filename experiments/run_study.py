@@ -170,7 +170,7 @@ def place_fully_disconnected(env: DroneSwarmEnv, rng: random.Random | None = Non
 
     We construct a regular square grid with spacing > COMM_RANGE and assign
     the first N grid points to the N agents. For N<=20, a 5x5 grid fits easily
-    inside the 500x500 field with spacing > 100m, so all pairwise distances
+    inside the FIELD_SIZE x FIELD_SIZE field with spacing > COMM_RANGE, so all pairwise distances
     exceed COMM_RANGE.
     """
     n = len(env.agents)
