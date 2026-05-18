@@ -46,9 +46,6 @@ ROOT = Path(__file__).resolve().parents[1]
 OUTPUT_DIR = ROOT / "experiment_results"
 OUTPUT_DIR.mkdir(exist_ok=True)
 
-BEST_WEIGHTS_PATH = ROOT / "train_weights_best.pkl"
-WEIGHTS_PATH = ROOT / "train_weights.pkl"
-
 N_MIN = 2
 N_MAX = 20
 N_REPEATS = 30
@@ -74,15 +71,9 @@ class GraphStats:
 
 def load_policy() -> StandaloneRLlibPolicy:
     """Load best weights (or latest) and build StandaloneRLlibPolicy."""
-    if BEST_WEIGHTS_PATH.exists():
-        path = BEST_WEIGHTS_PATH
-    elif WEIGHTS_PATH.exists():
-        path = WEIGHTS_PATH
-    else:
-        raise FileNotFoundError(
-            f"Neither {BEST_WEIGHTS_PATH} nor {WEIGHTS_PATH} exists. "
-            "Train a policy first so experiments can run."
-        )
+    from experiments.resolve_eval_weights import resolve_eval_weights_path
+
+    path = resolve_eval_weights_path(ROOT)
     with path.open("rb") as f:
         weights = pickle.load(f)
     return StandaloneRLlibPolicy(weights, device="cpu")

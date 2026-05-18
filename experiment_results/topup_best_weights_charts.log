@@ -1,0 +1,52 @@
+Top-up cell env(red=4, blue=1): +9 episodes → best_weights_defender_win_energy_eval.jsonl
+Top-up cell env(red=6, blue=1): +30 episodes → best_weights_defender_win_energy_eval.jsonl
+Top-up cell env(red=7, blue=1): +30 episodes → best_weights_defender_win_energy_eval.jsonl
+Top-up cell env(red=8, blue=1): +30 episodes → best_weights_defender_win_energy_eval.jsonl
+Top-up cell env(red=9, blue=1): +30 episodes → best_weights_defender_win_energy_eval.jsonl
+Top-up cell env(red=10, blue=1): +30 episodes → best_weights_defender_win_energy_eval.jsonl
+Top-up cell env(red=2, blue=5): +30 episodes → best_weights_defender_win_energy_eval.jsonl
+Top-up cell env(red=3, blue=5): +30 episodes → best_weights_defender_win_energy_eval.jsonl
+Top-up cell env(red=4, blue=5): +30 episodes → best_weights_defender_win_energy_eval.jsonl
+Top-up cell env(red=6, blue=5): +30 episodes → best_weights_defender_win_energy_eval.jsonl
+Top-up cell env(red=7, blue=5): +30 episodes → best_weights_defender_win_energy_eval.jsonl
+Top-up cell env(red=8, blue=5): +30 episodes → best_weights_defender_win_energy_eval.jsonl
+Top-up cell env(red=9, blue=5): +30 episodes → best_weights_defender_win_energy_eval.jsonl
+Top-up cell env(red=10, blue=5): +30 episodes → best_weights_defender_win_energy_eval.jsonl
+Top-up: +399 episodes → /home/coder/SwarmCon/experiment_results/best_weights_defender_win_energy_eval.jsonl (1080 lines)
+Saved /home/coder/SwarmCon/experiment_results/figures/paper_defender_win_collective_energy_best_weights.png
+Top-up cell env(red=8, blue=1): +22 episodes → best_weights_time_to_elim_eval.jsonl
+Top-up cell env(red=9, blue=1): +30 episodes → best_weights_time_to_elim_eval.jsonl
+Top-up cell env(red=10, blue=1): +30 episodes → best_weights_time_to_elim_eval.jsonl
+Top-up cell env(red=1, blue=5): +30 episodes → best_weights_time_to_elim_eval.jsonl
+Top-up cell env(red=2, blue=5): +30 episodes → best_weights_time_to_elim_eval.jsonl
+Top-up cell env(red=3, blue=5): +30 episodes → best_weights_time_to_elim_eval.jsonl
+Top-up cell env(red=4, blue=5): +30 episodes → best_weights_time_to_elim_eval.jsonl
+Top-up cell env(red=5, blue=5): +30 episodes → best_weights_time_to_elim_eval.jsonl
+Top-up cell env(red=6, blue=5): +30 episodes → best_weights_time_to_elim_eval.jsonl
+Top-up cell env(red=7, blue=5): +30 episodes → best_weights_time_to_elim_eval.jsonl
+Top-up cell env(red=8, blue=5): +30 episodes → best_weights_time_to_elim_eval.jsonl
+Top-up cell env(red=9, blue=5): +30 episodes → best_weights_time_to_elim_eval.jsonl
+Top-up cell env(red=10, blue=5): +30 episodes → best_weights_time_to_elim_eval.jsonl
+Top-up: +382 episodes → /home/coder/SwarmCon/experiment_results/best_weights_time_to_elim_eval.jsonl (839 lines)
+Saved /home/coder/SwarmCon/experiment_results/figures/paper_attacker_time_to_full_elim_best_weights.png
+Top-up cell env(red=2, blue=1): +30 episodes → best_weights_kill_eval.jsonl
+Top-up cell env(red=3, blue=1): +30 episodes → best_weights_kill_eval.jsonl
+Top-up cell env(red=4, blue=1): +30 episodes → best_weights_kill_eval.jsonl
+Top-up cell env(red=5, blue=1): +21 episodes → best_weights_kill_eval.jsonl
+Top-up cell env(red=6, blue=1): +30 episodes → best_weights_kill_eval.jsonl
+Top-up cell env(red=7, blue=1): +30 episodes → best_weights_kill_eval.jsonl
+Top-up cell env(red=8, blue=1): +30 episodes → best_weights_kill_eval.jsonl
+Top-up cell env(red=9, blue=1): +30 episodes → best_weights_kill_eval.jsonl
+Top-up cell env(red=10, blue=1): +30 episodes → best_weights_kill_eval.jsonl
+Top-up cell env(red=2, blue=5): +30 episodes → best_weights_kill_eval.jsonl
+Top-up cell env(red=3, blue=5): +30 episodes → best_weights_kill_eval.jsonl
+Top-up cell env(red=4, blue=5): +30 episodes → best_weights_kill_eval.jsonl
+Top-up cell env(red=5, blue=5): +30 episodes → best_weights_kill_eval.jsonl
+Top-up cell env(red=6, blue=5): +30 episodes → best_weights_kill_eval.jsonl
+Top-up cell env(red=7, blue=5): +30 episodes → best_weights_kill_eval.jsonl
+Top-up cell env(red=8, blue=5): +30 episodes → best_weights_kill_eval.jsonl
+Top-up cell env(red=9, blue=5): +30 episodes → best_weights_kill_eval.jsonl
+Top-up cell env(red=10, blue=5): +30 episodes → best_weights_kill_eval.jsonl
+Top-up: +531 episodes → /home/coder/SwarmCon/experiment_results/best_weights_kill_eval.jsonl (840 lines)
+Saved /home/coder/SwarmCon/experiment_results/figures/paper_attacker_kill_vs_defenders_best_weights.png
+DONE_TOPUP_ALL 2026-05-18T05:28:24+00:00

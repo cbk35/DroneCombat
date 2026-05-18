@@ -1,7 +1,7 @@
 """
-Training worker for dogfight self-play PPO.
-Runs in a separate process.  All drones (both teams) share a single policy
-so the same network learns to play from either side.
+Training worker for red-policy PPO in the dogfight scenario.
+Runs in a separate process. Blue convoy drones are scripted by the env,
+and only red agents are controlled/trained by RL.
 """
 import json
 import os
@@ -9,6 +9,8 @@ import pickle
 import sys
 import time
 import math
+import fcntl
+from collections import deque
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 
@@ -21,6 +23,24 @@ def _safe_float(value, default: float = 0.0) -> float:
     except (TypeError, ValueError):
         return float(default)
     return f if math.isfinite(f) else float(default)
+
+
+def _acquire_single_worker_lock(lock_path: str):
+    """
+    Acquire an exclusive non-blocking lock file for this worker process.
+    Returns an open file handle that must stay alive for the process lifetime.
+    """
+    lock_file = open(lock_path, "w")
+    try:
+        fcntl.flock(lock_file.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
+    except OSError:
+        lock_file.close()
+        raise
+    lock_file.seek(0)
+    lock_file.truncate()
+    lock_file.write(str(os.getpid()))
+    lock_file.flush()
+    return lock_file
 
 
 def _run_rllib(data_dir: str, team_size: int, max_steps: int,
@@ -38,13 +58,18 @@ def _run_rllib(data_dir: str, team_size: int, max_steps: int,
     import os as _os
     _os.environ.setdefault("RAY_RESULTS", "/tmp/ray_results")
 
-    # By default this will start a local Ray runtime on the machine where
-    # the Flask server runs. To run training on a remote GPU cluster, set
-    # `SWARMCON_RAY_ADDRESS` to the Ray head address (e.g. "HOST:6379")
-    # so we connect instead of starting local Ray.
+    worker_mode = (os.environ.get("SWARMCON_WORKER_MODE", "local") or "local").strip().lower()
+    ray_address = (os.environ.get("SWARMCON_RAY_ADDRESS") or os.environ.get("RAY_ADDRESS") or "").strip()
+    if worker_mode not in ("local", "remote"):
+        print(f"[WORKER] Invalid SWARMCON_WORKER_MODE={worker_mode!r}; expected local|remote", flush=True)
+        return
+    if worker_mode == "remote" and not ray_address:
+        print("[WORKER] SWARMCON_WORKER_MODE=remote but no SWARMCON_RAY_ADDRESS provided.", flush=True)
+        return
+
+    # Decide local vs remote explicitly per run via SWARMCON_WORKER_MODE.
     if not ray.is_initialized():
-        ray_address = os.environ.get("SWARMCON_RAY_ADDRESS") or os.environ.get("RAY_ADDRESS")
-        if ray_address:
+        if worker_mode == "remote":
             print(f"[WORKER] Connecting to remote Ray at: {ray_address}", flush=True)
             ray.init(
                 address=ray_address,
@@ -54,7 +79,7 @@ def _run_rllib(data_dir: str, team_size: int, max_steps: int,
                 _temp_dir="/tmp/ray",
             )
         else:
-            print("[WORKER] Starting local Ray runtime (no SWARMCON_RAY_ADDRESS set).", flush=True)
+            print("[WORKER] Starting local Ray runtime (SWARMCON_WORKER_MODE=local).", flush=True)
             ray.init(
                 ignore_reinit_error=True,
                 include_dashboard=False,
@@ -69,44 +94,64 @@ def _run_rllib(data_dir: str, team_size: int, max_steps: int,
 
     curriculum_path = os.path.join(data_dir, "train_curriculum.json")
 
-    # UI team_size is interpreted as TOTAL agents; split evenly across teams.
-    total_agents = max(2, int(team_size))
-    per_team = max(1, total_agents // 2)
-    total_agents = per_team * 2
+    # UI team_size is interpreted as RED drone count.
+    red_count = max(2, int(team_size))
+    blue_cargo_max = max(1, red_count // 2)
 
     def _curriculum_active_red(iteration: int) -> int:
         _ = iteration
-        # Fixed lineup mode: keep all red drones active.
-        return per_team
+        # Current training setup keeps all configured red drones active.
+        return red_count
 
     # Training composition is fixed by request:
     # - Blue convoy is cargo-only.
     # - Red blockade is armed-only.
+    # Match simulation baseline speed unless explicitly overridden.
+    red_max_speed = float(os.environ.get("SWARMCON_RED_MAX_SPEED", "30.0"))
+    red_max_accel = float(os.environ.get("SWARMCON_RED_MAX_ACCEL", "5.0"))
     env_config = {
         "composition": {
             "blue": {
-                "cargo": per_team,
+                "cargo": blue_cargo_max,
                 "armed": 0,
                 "interceptor": 0,
                 "armed_interceptor": 0,
             },
             "red": {
                 "cargo": 0,
-                "armed": per_team,
+                "armed": red_count,
                 "interceptor": 0,
                 "armed_interceptor": 0,
             },
         },
+        "random_blue_cargo_each_episode": True,
+        "random_blue_cargo_min": 1,
+        "random_blue_cargo_max": blue_cargo_max,
+        "red_max_speed": red_max_speed,
+        "red_max_accel": red_max_accel,
+        "red_pursuit_lead_sec": float(os.environ.get("SWARMCON_RED_PURSUIT_LEAD_SEC", "0.55")),
+        # Lower floor improves terminal hold and reduces overshoot near cargo.
+        "red_min_speed_frac": float(os.environ.get("SWARMCON_RED_MIN_SPEED_FRAC", "0.22")),
+        # Slightly tighter command filtering; urgency pipeline pulls alpha lower under maneuver stress.
+        "red_action_smoothing": float(os.environ.get("SWARMCON_RED_ACTION_SMOOTHING", "0.17")),
+        "red_action_smoothing_urgent": float(os.environ.get("SWARMCON_RED_ACTION_SMOOTHING_URGENT", "0.006")),
+        "red_action_deadband": float(os.environ.get("SWARMCON_RED_ACTION_DEADBAND", "0.007")),
+        "red_action_deadband_climb": float(os.environ.get("SWARMCON_RED_ACTION_DEADBAND_CLIMB", "0.006")),
+        # ~138° max yaw per 0.1s step at full lateral stick (before turn_mul boost).
+        "red_max_turn_rad_step": float(os.environ.get("SWARMCON_RED_MAX_TURN_RAD_STEP", str(math.pi * 2.0 / 2.58))),
+        "red_fire_threshold": float(os.environ.get("SWARMCON_RED_FIRE_THRESHOLD", "0.25")),
+        "red_fire_stops_movement": bool(int(os.environ.get("SWARMCON_RED_FIRE_STOPS_MOVEMENT", "0"))),
         "max_steps": max_steps,
-        "reward_scale": 0.1,
+        "reward_scale": float(os.environ.get("SWARMCON_REWARD_SCALE", "0.12")),
         "num_targets": int(os.environ.get("SWARMCON_NUM_TARGETS", "3")),
         "curriculum_enabled": False,
         "curriculum_file": curriculum_path,
+        "kpi_log_path": os.path.join(data_dir, "train_episode_kpis.jsonl"),
     }
 
     # Keep env team-size settings consistent with fixed composition split.
-    env_config["blue_team_size"] = per_team
-    env_config["red_team_size"] = per_team
+    env_config["blue_team_size"] = blue_cargo_max
+    env_config["red_team_size"] = red_count
 
     try:
         with open(curriculum_path, "w") as f:
@@ -119,11 +164,17 @@ def _run_rllib(data_dir: str, team_size: int, max_steps: int,
 
     # Keep early iterations responsive so UI status updates arrive quickly
     # instead of sitting at "Starting..." for several minutes.
-    train_batch_size = 800 if use_gpu else 400
+    train_batch_size = 1200 if use_gpu else 600
 
     # Train only a shared red policy; blue convoy is scripted in the environment.
-    red_entropy = float(os.environ.get("SWARMCON_RED_ENTROPY_COEFF", "0.012"))
-    red_max_log_std = float(os.environ.get("SWARMCON_RED_MAX_LOG_STD", "0.065"))
+    # Red has global visibility/objective priors, so default to lower exploration noise.
+    red_entropy = float(os.environ.get("SWARMCON_RED_ENTROPY_COEFF", "0.004"))
+    red_max_log_std = float(os.environ.get("SWARMCON_RED_MAX_LOG_STD", "0.02"))
+    # By default, hide convoy objective/target channels from red policy so it
+    # must infer interception from live convoy state instead of leaked targets.
+    mask_convoy_target_features = str(
+        os.environ.get("SWARMCON_MASK_CONVOY_TARGET_FEATURES", "1")
+    ).strip().lower() in ("1", "true", "yes", "on")
 
     config = (
         PPOConfig()
@@ -152,7 +203,7 @@ def _run_rllib(data_dir: str, team_size: int, max_steps: int,
                         "entropy_coeff": red_entropy,
                         "model": {
                             "custom_model_config": {
-                                "mask_convoy_target_features": True,
+                                "mask_convoy_target_features": mask_convoy_target_features,
                                 "max_log_std": red_max_log_std,
                             },
                         },
@@ -164,14 +215,17 @@ def _run_rllib(data_dir: str, team_size: int, max_steps: int,
         )
     )
 
-    # Use local sampling by default to avoid remote rollout worker instability in
-    # constrained deployments (worker flaps can cause zero-sample iterations).
-    num_env_runners = 0
+    # Remote rollout workers (env_runners) can be tuned via env vars.
+    # Defaults target distributed sampling while allowing runtime override.
+    default_num_env_runners = 2 if worker_mode == "remote" else 0
+    num_env_runners = max(0, int(os.environ.get("SWARMCON_NUM_ENV_RUNNERS", str(default_num_env_runners))))
+    sample_timeout_s = max(30, int(os.environ.get("SWARMCON_SAMPLE_TIMEOUT_S", "180")))
+    rollout_fragment_length = max(50, int(os.environ.get("SWARMCON_ROLLOUT_FRAGMENT_LENGTH", "100")))
     try:
         config = config.env_runners(
             num_env_runners=num_env_runners,
-            sample_timeout_s=180,
-            rollout_fragment_length=100,
+            sample_timeout_s=sample_timeout_s,
+            rollout_fragment_length=rollout_fragment_length,
         )
     except Exception:
         pass
@@ -183,6 +237,23 @@ def _run_rllib(data_dir: str, team_size: int, max_steps: int,
 
     algo = config.build()
 
+    # Optional hard reset path for orchestrators that require guaranteed fresh policy starts.
+    force_fresh_start = str(os.environ.get("SWARMCON_FORCE_FRESH_START", "0")).strip().lower() in (
+        "1", "true", "yes", "on"
+    )
+    if force_fresh_start:
+        best_weights_path = os.path.join(data_dir, "train_weights_best.pkl")
+        removed = 0
+        for p in (weights_path, best_weights_path):
+            if os.path.exists(p):
+                try:
+                    os.remove(p)
+                    removed += 1
+                except OSError:
+                    pass
+        if removed > 0:
+            print(f"[WORKER] Fresh start enabled; removed {removed} stale weight file(s).", flush=True)
+
     if os.path.exists(weights_path):
         try:
             with open(weights_path, "rb") as f:
@@ -190,7 +261,7 @@ def _run_rllib(data_dir: str, team_size: int, max_steps: int,
             if isinstance(w, dict) and w.get("_mode") == "rllib":
                 loaded = w.get("weights", w)
                 if isinstance(loaded, dict):
-                    # Backward compatibility with older blue/red or shared checkpoints.
+                    # Compatibility with older checkpoint key names.
                     if "red_policy" in loaded:
                         loaded = {"red_policy": loaded["red_policy"]}
                     elif "shared_policy" in loaded:
@@ -205,11 +276,14 @@ def _run_rllib(data_dir: str, team_size: int, max_steps: int,
             "status": "training", "train_mode": "rllib",
             "episodes_total": 0, "timesteps_total": 0,
             "episode_reward_mean": 0.0, "iteration": 0,
+            # Compatibility aliases used by external smoke scripts/tools.
+            "reward_mean": 0.0, "reward_ema": 0.0,
+            "intercept_rate": 0.0, "escape_rate": 0.0,
             "device": device_name,
-            "log_line": "[WORKER] Dogfight PPO self-play started",
+            "log_line": "[WORKER] Dogfight PPO red-policy training started",
         }, f)
 
-    print("[WORKER] Dogfight PPO self-play started!", flush=True)
+    print("[WORKER] Dogfight PPO red-policy training started!", flush=True)
 
     iteration = 0
     ep_cum = 0
@@ -225,6 +299,15 @@ def _run_rllib(data_dir: str, team_size: int, max_steps: int,
     AUTO_PAUSE_ITERS = 80
     ema_reward: float | None = None
     EMA_ALPHA = 0.2
+    kpi_log_path = os.path.join(data_dir, "train_episode_kpis.jsonl")
+    kpi_read_offset = 0
+    kpi_window_size = max(20, int(os.environ.get("SWARMCON_KPI_WINDOW_EPISODES", "100")))
+    recent_winners = deque(maxlen=kpi_window_size)
+    recent_intercepts = deque(maxlen=kpi_window_size)
+    recent_escapes = deque(maxlen=kpi_window_size)
+    recent_tti = deque(maxlen=kpi_window_size)
+    recent_in_range_frac = deque(maxlen=kpi_window_size)
+    recent_min_dist = deque(maxlen=kpi_window_size)
 
     while True:
         if os.path.exists(stop_path):
@@ -279,7 +362,8 @@ def _run_rllib(data_dir: str, team_size: int, max_steps: int,
                 from_agent = True
         if abs(raw_return) <= 1e-12:
             raw_return = _safe_float(result.get("episode_reward_mean"), 0.0)
-        n_agents = total_agents
+        # Training is red-only; normalize mean reward by trained agents.
+        n_agents = max(1, red_count)
         mean_reward = raw_return if from_agent else (raw_return / n_agents if n_agents else raw_return)
         mean_reward = _safe_float(mean_reward, 0.0)
 
@@ -315,9 +399,48 @@ def _run_rllib(data_dir: str, team_size: int, max_steps: int,
         if not math.isfinite(mean_reward):
             mean_reward = 0.0
         ema_reward = mean_reward if ema_reward is None else (EMA_ALPHA * mean_reward + (1.0 - EMA_ALPHA) * ema_reward)
+
+        # Pull episode KPIs generated by DogfightEnv and keep a rolling window.
+        try:
+            if os.path.exists(kpi_log_path):
+                with open(kpi_log_path, "r") as kf:
+                    kf.seek(kpi_read_offset)
+                    for line in kf:
+                        line = line.strip()
+                        if not line:
+                            continue
+                        try:
+                            row = json.loads(line)
+                        except json.JSONDecodeError:
+                            continue
+                        winner = str(row.get("winner") or "")
+                        recent_winners.append(winner)
+                        recent_intercepts.append(1 if int(row.get("cargo_intercepted", 0) or 0) > 0 else 0)
+                        recent_escapes.append(1 if int(row.get("cargo_escaped", 0) or 0) > 0 else 0)
+                        tti = row.get("time_to_intercept_steps")
+                        if tti is not None:
+                            tti_f = _safe_float(tti, float("nan"))
+                            if math.isfinite(tti_f):
+                                recent_tti.append(float(tti_f))
+                        recent_in_range_frac.append(_safe_float(row.get("cargo_in_range_fraction"), 0.0))
+                        recent_min_dist.append(_safe_float(row.get("avg_min_red_cargo_dist"), 0.0))
+                    kpi_read_offset = kf.tell()
+        except OSError:
+            pass
+
+        wins_red = sum(1 for w in recent_winners if w == "red")
+        wins_blue = sum(1 for w in recent_winners if w == "blue")
+        draws = sum(1 for w in recent_winners if w not in ("red", "blue"))
+        kpi_n = max(1, len(recent_winners))
+        intercept_rate = float(sum(recent_intercepts) / max(1, len(recent_intercepts)))
+        escape_rate = float(sum(recent_escapes) / max(1, len(recent_escapes)))
+        mean_time_to_intercept = float(sum(recent_tti) / len(recent_tti)) if recent_tti else 0.0
+        cargo_in_range_fraction = float(sum(recent_in_range_frac) / len(recent_in_range_frac)) if recent_in_range_frac else 0.0
+        avg_min_red_cargo_dist = float(sum(recent_min_dist) / len(recent_min_dist)) if recent_min_dist else 0.0
+
         log_line = (f"[WORKER] iter={iteration} ep={episodes} ts={timesteps} "
                     f"envs={num_env_runners} reward_mean={mean_reward:.2f} ema={ema_reward:.2f} "
-                    f"best={best_mean_reward:.2f}{loss_str}")
+                    f"best={best_mean_reward:.2f} int={intercept_rate:.2f} esc={escape_rate:.2f}{loss_str}")
         progress = {
             "status": "training", "train_mode": "rllib",
             "episodes_total": episodes, "timesteps_total": timesteps,
@@ -328,7 +451,25 @@ def _run_rllib(data_dir: str, team_size: int, max_steps: int,
             "best_episodes_total": best_episodes,
             "best_timesteps_total": best_timesteps,
             "curriculum_active_red": active_red,
+            "worker_mode": worker_mode,
+            "num_env_runners": num_env_runners,
+            "kpi_window_episodes": kpi_window_size,
+            "kpi_window_count": len(recent_winners),
+            "cargo_intercept_rate": intercept_rate,
+            "cargo_escape_rate": escape_rate,
+            "mean_time_to_intercept_steps": mean_time_to_intercept,
+            "kpi_wins_red": wins_red,
+            "kpi_wins_blue": wins_blue,
+            "kpi_draws": draws,
+            "cargo_in_range_fraction": cargo_in_range_fraction,
+            "avg_min_red_cargo_distance": avg_min_red_cargo_dist,
             "device": device_name, "log_line": log_line,
+            # Compatibility aliases for dashboards/scripts expecting short names.
+            "reward_mean": float(mean_reward),
+            "reward_ema": float(ema_reward),
+            "intercept_rate": intercept_rate,
+            "escape_rate": escape_rate,
+            "fraction_steps_cargo_in_range": cargo_in_range_fraction,
         }
         with open(progress_path, "w") as f:
             json.dump(progress, f)
@@ -360,16 +501,47 @@ def main():
     progress_path = os.path.join(data_dir, "train_progress.json")
     weights_path = os.path.join(data_dir, "train_weights.pkl")
     stop_path = os.path.join(data_dir, "train_stop.flag")
+    lock_path = os.path.join(data_dir, "train_progress.lock")
+    kpi_log_path = os.path.join(data_dir, "train_episode_kpis.jsonl")
     team_size = int(os.environ.get("SWARMCON_TEAM_SIZE", "5"))
     max_steps = int(os.environ.get("SWARMCON_MAX_STEPS", "500"))
 
+    try:
+        lock_file = _acquire_single_worker_lock(lock_path)
+    except OSError:
+        print("[WORKER] Another worker owns train_progress.lock; refusing to start.", flush=True)
+        try:
+            with open(progress_path, "w") as f:
+                json.dump({
+                    "status": "error",
+                    "train_mode": "rllib",
+                    "log_line": "[WORKER] Startup aborted: another worker is already running.",
+                }, f)
+        except OSError:
+            pass
+        return
+
     if os.path.exists(stop_path):
         os.remove(stop_path)
+    if os.path.exists(kpi_log_path):
+        try:
+            os.remove(kpi_log_path)
+        except OSError:
+            pass
 
-    per_team = max(1, max(2, team_size) // 2)
+    red_count = max(2, int(team_size))
+    blue_cargo_max = max(1, red_count // 2)
     print(
-        f"[WORKER] Dogfight PPO  total_agents={per_team*2}  "
-        f"blue_team={per_team}  red_team={per_team}  max_steps={max_steps}",
+        f"[WORKER] Dogfight PPO red_team={red_count} "
+        f"blue_cargo_range=1..{blue_cargo_max} red_max_speed={float(os.environ.get('SWARMCON_RED_MAX_SPEED', '30.0')):.1f} "
+        f"red_max_accel={float(os.environ.get('SWARMCON_RED_MAX_ACCEL', '5.0')):.1f} "
+        f"red_min_speed_frac={float(os.environ.get('SWARMCON_RED_MIN_SPEED_FRAC', '0.15')):.2f} "
+        f"red_action_smoothing={float(os.environ.get('SWARMCON_RED_ACTION_SMOOTHING', '0.28')):.3f} "
+        f"red_action_deadband={float(os.environ.get('SWARMCON_RED_ACTION_DEADBAND', '0.015')):.3f} "
+        f"red_fire_threshold={float(os.environ.get('SWARMCON_RED_FIRE_THRESHOLD', '0.25')):.2f} "
+        f"red_fire_stops_movement={bool(int(os.environ.get('SWARMCON_RED_FIRE_STOPS_MOVEMENT', '0')))} "
+        f"max_steps={max_steps} "
+        f"worker_mode={(os.environ.get('SWARMCON_WORKER_MODE', 'local') or 'local').strip().lower()}",
         flush=True,
     )
     _run_rllib(data_dir, team_size, max_steps, progress_path, weights_path, stop_path)
@@ -399,6 +571,10 @@ def main():
             pass
 
     print("[WORKER] Done", flush=True)
+    try:
+        lock_file.close()
+    except Exception:
+        pass
 
 
 if __name__ == "__main__":

@@ -6,3 +6,7 @@ eventlet>=0.35.0
 ray[rllib]>=2.9.0
 gymnasium>=0.29.0
 numpy>=1.24.0
+
+# Experiments, charts, and tests (paper workflow)
+matplotlib>=3.7.0
+pytest>=7.0.0

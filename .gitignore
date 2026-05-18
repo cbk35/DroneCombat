@@ -12,6 +12,8 @@ train_weights.pkl
 train_weights_best.pkl
 train_curriculum.json
 train_stop.flag
+train_episode_kpis.jsonl
+train_progress.lock
 
 # Tunnel binaries (install separately)
 ngrok

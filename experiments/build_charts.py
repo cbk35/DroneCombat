@@ -67,7 +67,9 @@ def _load_csv_strip_nul(path: Path) -> list[dict]:
 
 def _save_fig(fig, filename: str):
     path = FIGURES_DIR / filename
-    fig.savefig(path, dpi=150, bbox_inches="tight")
+    from experiments.savefig_atomic import savefig_atomic
+
+    savefig_atomic(fig, path, dpi=150, bbox_inches="tight")
     import matplotlib.pyplot as plt
     plt.close(fig)
     print(f"Saved {path}")
@@ -464,6 +466,12 @@ def main():
     plot_components_over_time_multi()
     plot_battery_timeseries_10()
     plot_training_curves()
+    try:
+        from experiments.paper_dogfight_charts import generate_figures
+
+        generate_figures()
+    except Exception as exc:
+        print(f"[build_charts] dogfight KPI figures skipped: {exc}")
     print(f"All figures written to {FIGURES_DIR}")
 
 if __name__ == "__main__":

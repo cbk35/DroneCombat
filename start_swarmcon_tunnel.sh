@@ -11,9 +11,29 @@ export PATH="/home/coder:$PATH"
 APP_PIDFILE="/tmp/swarmcon_app.pid"
 NGROK_PIDFILE="/tmp/swarmcon_ngrok.pid"
 
+_resolve_ngrok_cmd() {
+  if command -v ngrok >/dev/null 2>&1; then
+    command -v ngrok
+    return 0
+  fi
+  if [ -x "/home/coder/ngrok" ]; then
+    echo "/home/coder/ngrok"
+    return 0
+  fi
+  return 1
+}
+
 _start_with_tmux() {
   SESSION="swarmcon"
   TMUX_CMD="tmux -2"
+  NGROK_CMD="$(_resolve_ngrok_cmd || true)"
+  echo "Stopping existing training worker processes..."
+  pkill -f "python3.10 train_worker.py" 2>/dev/null || true
+  pkill -f "python3 train_worker.py" 2>/dev/null || true
+  # Clean up local Ray worker processes so training does not continue in background.
+  pkill -f "ray::" 2>/dev/null || true
+  pkill -f "raylet" 2>/dev/null || true
+  sleep 1
   $TMUX_CMD kill-session -t "$SESSION" 2>/dev/null || true
   $TMUX_CMD new-session -d -s "$SESSION" -n "app"
   # SWARMCON_TRAIN_HOST=localhost: run training via SSH so worker uses server GPU (fresh login env)
@@ -25,16 +45,28 @@ _start_with_tmux() {
     fi
     sleep 2
   done
-  $TMUX_CMD new-window -t "$SESSION" -n "tunnel"
-  $TMUX_CMD send-keys -t "$SESSION:tunnel" "ngrok http 4000" C-m
-  sleep 5
-  $TMUX_CMD capture-pane -t "$SESSION:tunnel" -p -S -30 2>/dev/null | grep -oE 'https://[a-zA-Z0-9-]+\.ngrok-free\.(dev|app)' | head -1 || true
-  curl -s http://127.0.0.1:4040/api/tunnels 2>/dev/null | grep -oE 'https://[a-zA-Z0-9-]+\.ngrok-free\.(dev|app)' | head -1 || true
+  if [ -n "$NGROK_CMD" ]; then
+    $TMUX_CMD new-window -t "$SESSION" -n "tunnel"
+    $TMUX_CMD send-keys -t "$SESSION:tunnel" "$NGROK_CMD http 4000" C-m
+    sleep 5
+    $TMUX_CMD capture-pane -t "$SESSION:tunnel" -p -S -30 2>/dev/null | grep -oE 'https://[a-zA-Z0-9-]+\.ngrok-free\.(dev|app)' | head -1 || true
+    curl -s http://127.0.0.1:4040/api/tunnels 2>/dev/null | grep -oE 'https://[a-zA-Z0-9-]+\.ngrok-free\.(dev|app)' | head -1 || true
+  else
+    echo "ngrok not found. Skipping tunnel startup."
+  fi
   echo ""
   echo "Attach: tmux attach -t $SESSION"
 }
 
 _start_without_tmux() {
+  NGROK_CMD="$(_resolve_ngrok_cmd || true)"
+  echo "Stopping existing training worker processes..."
+  pkill -f "python3.10 train_worker.py" 2>/dev/null || true
+  pkill -f "python3 train_worker.py" 2>/dev/null || true
+  # Clean up local Ray worker processes so training does not continue in background.
+  pkill -f "ray::" 2>/dev/null || true
+  pkill -f "raylet" 2>/dev/null || true
+  sleep 1
   # Kill any existing processes on our ports
   fuser -k 4000/tcp 2>/dev/null || true
   fuser -k 4040/tcp 2>/dev/null || true
@@ -53,26 +85,35 @@ _start_without_tmux() {
     sleep 2
   done
 
-  echo "Starting ngrok tunnel (auto-restart on crash)..."
-  (
-    while true; do
-      ngrok http 4000 --log=stdout 2>&1 >> /tmp/swarmcon_ngrok.log
-      echo "[$(date)] ngrok exited, restarting in 5s..." >> /tmp/swarmcon_ngrok.log
-      sleep 5
-    done
-  ) &
-  echo $! > "$NGROK_PIDFILE"
+  if [ -n "$NGROK_CMD" ]; then
+    echo "Starting ngrok tunnel (auto-restart on crash)..."
+    (
+      while true; do
+        $NGROK_CMD http 4000 --log=stdout 2>&1 >> /tmp/swarmcon_ngrok.log
+        echo "[$(date)] ngrok exited, restarting in 5s..." >> /tmp/swarmcon_ngrok.log
+        sleep 5
+      done
+    ) &
+    echo $! > "$NGROK_PIDFILE"
 
-  sleep 5
-  TUNNEL_URL=$(curl -s http://127.0.0.1:4040/api/tunnels 2>/dev/null | grep -oE 'https://[a-zA-Z0-9-]+\.ngrok-free\.(dev|app)' | head -1)
-  if [ -n "$TUNNEL_URL" ]; then
-    echo "Tunnel URL: $TUNNEL_URL"
+    sleep 5
+    TUNNEL_URL=$(curl -s http://127.0.0.1:4040/api/tunnels 2>/dev/null | grep -oE 'https://[a-zA-Z0-9-]+\.ngrok-free\.(dev|app)' | head -1)
+    if [ -n "$TUNNEL_URL" ]; then
+      echo "Tunnel URL: $TUNNEL_URL"
+    else
+      echo "Tunnel starting... check http://127.0.0.1:4040 for status"
+    fi
   else
-    echo "Tunnel starting... check http://127.0.0.1:4040 for status"
+    echo "ngrok not found. Skipping tunnel startup."
   fi
   echo ""
-  echo "Logs: /tmp/swarmcon_app.log, /tmp/swarmcon_ngrok.log"
-  echo "Stop: kill \$(cat $APP_PIDFILE) \$(cat $NGROK_PIDFILE)"
+  if [ -n "$NGROK_CMD" ]; then
+    echo "Logs: /tmp/swarmcon_app.log, /tmp/swarmcon_ngrok.log"
+    echo "Stop: kill \$(cat $APP_PIDFILE) \$(cat $NGROK_PIDFILE)"
+  else
+    echo "Logs: /tmp/swarmcon_app.log"
+    echo "Stop: kill \$(cat $APP_PIDFILE)"
+  fi
 }
 
 if command -v tmux &>/dev/null; then

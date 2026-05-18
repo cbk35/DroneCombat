@@ -141,9 +141,9 @@
       const CAM_RANGE_M = 200;
       const COMM_RANGE_M = 250;
       const FIRE_RANGE_M = 150;
-      const FIRE_ELEVATION_HALF_RAD = Math.PI * 10 / 180;
-      const DRONE_TRAIL_STEPS = 45;
-      const DRONE_TRAIL_MOVE_THRESH_M = 0.6;
+      const FIRE_ELEVATION_HALF_RAD = Math.PI * 20 / 180;
+      const DRONE_TRAIL_STEPS = 140;
+      const DRONE_TRAIL_MOVE_THRESH_M = 0.2;
 
       const REWARD_BREAKDOWN_LABELS = {
         death: "Death",
@@ -303,8 +303,23 @@
         if (!THREE || typeof THREE.OrbitControls !== "function") return null;
 
         const scene = new THREE.Scene();
-        scene.background = new THREE.Color(0xf8fafc);
-        scene.fog = new THREE.Fog(0xf8fafc, 1200, 10000);
+        // Subtle sky gradient to improve depth anchoring.
+        const skyCanvas = document.createElement("canvas");
+        skyCanvas.width = 4;
+        skyCanvas.height = 512;
+        const skyCtx = skyCanvas.getContext("2d");
+        if (skyCtx) {
+          const g = skyCtx.createLinearGradient(0, 0, 0, skyCanvas.height);
+          g.addColorStop(0.0, "#eef4fb");
+          g.addColorStop(0.55, "#e7eef8");
+          g.addColorStop(1.0, "#dce6f3");
+          skyCtx.fillStyle = g;
+          skyCtx.fillRect(0, 0, skyCanvas.width, skyCanvas.height);
+        }
+        const skyTex = new THREE.CanvasTexture(skyCanvas);
+        skyTex.colorSpace = THREE.SRGBColorSpace;
+        scene.background = skyTex;
+        scene.fog = new THREE.Fog(0xe8eef7, 1200, 10000);
 
         const camera = new THREE.PerspectiveCamera(42, 1, 2, 20000);
         const renderer = new THREE.WebGLRenderer({ antialias: true, alpha: false });
@@ -331,6 +346,11 @@
         dir.shadow.camera.left = dir.shadow.camera.bottom = -2000;
         dir.shadow.camera.right = dir.shadow.camera.top = 2000;
         scene.add(dir);
+        // Opposite-side rim light for silhouette separation.
+        const rim = new THREE.DirectionalLight(0xc7ddff, 0.22);
+        rim.position.set(-620, 520, -760);
+        rim.castShadow = false;
+        scene.add(rim);
 
         const root = new THREE.Group();
         scene.add(root);
@@ -347,6 +367,8 @@
         root.add(targetGroup);
         const trailGroup = new THREE.Group();
         root.add(trailGroup);
+        const altitudeGuideGroup = new THREE.Group();
+        root.add(altitudeGuideGroup);
         const linkGroup = new THREE.Group();
         root.add(linkGroup);
         const linkMat = new THREE.LineBasicMaterial({
@@ -365,18 +387,45 @@
         const droneTrails = {};
         const wreckMarkers = {};
         const fireRangeMeshes = {};
-        const TRAIL_MAX_POINTS_3D = 45;
-        const TRAIL_MOVE_THRESH_3D = 1.1;
+        const droneShadows = {};
+        const TRAIL_MAX_POINTS_3D = 140;
+        const TRAIL_MOVE_THRESH_3D = 0.25;
 
         function envToThree(ex, ey, ez) {
           const z = ez == null ? 0 : ez;
           return new THREE.Vector3(ex, z, ey);
         }
 
+        function makeAxisLabelSprite(text, color = "#64748b") {
+          const c = document.createElement("canvas");
+          c.width = 160;
+          c.height = 72;
+          const ctx = c.getContext("2d");
+          if (!ctx) return new THREE.Object3D();
+          ctx.clearRect(0, 0, c.width, c.height);
+          ctx.font = "600 30px system-ui, -apple-system, Segoe UI, Roboto, sans-serif";
+          ctx.textAlign = "center";
+          ctx.textBaseline = "middle";
+          ctx.fillStyle = color;
+          ctx.globalAlpha = 0.9;
+          ctx.fillText(text, c.width / 2, c.height / 2);
+          const tex = new THREE.CanvasTexture(c);
+          tex.needsUpdate = true;
+          const mat = new THREE.SpriteMaterial({
+            map: tex,
+            transparent: true,
+            depthWrite: false,
+          });
+          const sp = new THREE.Sprite(mat);
+          sp.scale.set(18, 8, 1);
+          sp.renderOrder = 6;
+          return sp;
+        }
+
         function rebuildArena(fx, fy, fz) {
           while (arenaGroup.children.length) arenaGroup.remove(arenaGroup.children[0]);
           const edges = new THREE.EdgesGeometry(new THREE.BoxGeometry(fx, fz, fy));
-          const mat = new THREE.LineBasicMaterial({ color: 0x94a3b8, transparent: true, opacity: 0.78 });
+          const mat = new THREE.LineBasicMaterial({ color: 0xe2e8f0, transparent: true, opacity: 0.92 });
           const box = new THREE.LineSegments(edges, mat);
           box.position.set(fx / 2, fz / 2, fy / 2);
           arenaGroup.add(box);
@@ -389,9 +438,9 @@
           const floor = new THREE.Mesh(
             new THREE.PlaneGeometry(fx, fy),
             new THREE.MeshStandardMaterial({
-              color: 0xf1f5f9,
-              metalness: 0.06,
-              roughness: 0.96,
+              color: 0xdce3ec,
+              metalness: 0.04,
+              roughness: 0.9,
               side: THREE.DoubleSide,
             }),
           );
@@ -410,9 +459,9 @@
             side: THREE.DoubleSide,
           });
           const wallEdgeMat = new THREE.LineBasicMaterial({
-            color: 0x64748b,
+            color: 0xcbd5e1,
             transparent: true,
-            opacity: 0.45,
+            opacity: 0.7,
           });
           const makeWall = (w, h, x, y, z, ry = 0) => {
             const panel = new THREE.Mesh(new THREE.PlaneGeometry(w, h), wallMat);
@@ -432,6 +481,51 @@
           makeWall(fx, fz, fx / 2, fz / 2, fy);
           makeWall(fy, fz, 0, fz / 2, fy / 2, Math.PI / 2);
           makeWall(fy, fz, fx, fz / 2, fy / 2, Math.PI / 2);
+
+          // Faint corner axes for orientation (X/Y on floor, Altitude up wall).
+          const axisOrigin = new THREE.Vector3(18, 0.2, 18);
+          const axisLenXY = Math.max(70, Math.min(150, Math.min(fx, fy) * 0.12));
+          const axisLenAlt = Math.max(45, Math.min(110, fz * 0.28));
+          const axisMat = new THREE.LineBasicMaterial({
+            color: 0x64748b,
+            transparent: true,
+            opacity: 0.33,
+            depthWrite: false,
+          });
+          const xAxis = new THREE.Line(
+            new THREE.BufferGeometry().setFromPoints([
+              axisOrigin,
+              new THREE.Vector3(axisOrigin.x + axisLenXY, axisOrigin.y, axisOrigin.z),
+            ]),
+            axisMat,
+          );
+          const yAxis = new THREE.Line(
+            new THREE.BufferGeometry().setFromPoints([
+              axisOrigin,
+              new THREE.Vector3(axisOrigin.x, axisOrigin.y, axisOrigin.z + axisLenXY),
+            ]),
+            axisMat,
+          );
+          const zAxis = new THREE.Line(
+            new THREE.BufferGeometry().setFromPoints([
+              axisOrigin,
+              new THREE.Vector3(axisOrigin.x, axisOrigin.y + axisLenAlt, axisOrigin.z),
+            ]),
+            axisMat,
+          );
+          arenaGroup.add(xAxis);
+          arenaGroup.add(yAxis);
+          arenaGroup.add(zAxis);
+
+          const xLabel = makeAxisLabelSprite("X");
+          xLabel.position.set(axisOrigin.x + axisLenXY + 9, axisOrigin.y + 1.8, axisOrigin.z);
+          const yLabel = makeAxisLabelSprite("Y");
+          yLabel.position.set(axisOrigin.x, axisOrigin.y + 1.8, axisOrigin.z + axisLenXY + 9);
+          const zLabel = makeAxisLabelSprite("ALT");
+          zLabel.position.set(axisOrigin.x, axisOrigin.y + axisLenAlt + 8, axisOrigin.z);
+          arenaGroup.add(xLabel);
+          arenaGroup.add(yLabel);
+          arenaGroup.add(zLabel);
         }
 
         /** Low-poly quadcopter-style figure; local +Z is forward (nose). */
@@ -439,52 +533,85 @@
           const group = new THREE.Group();
           const bodyCol = team === "blue" ? 0x2563eb : 0xdc2626;
           const accentCol = team === "blue" ? 0x60a5fa : 0xf87171;
+          const lightCol = team === "blue" ? 0x93c5fd : 0xfca5a5;
           const dark = 0x0f172a;
           const bodyMat = new THREE.MeshStandardMaterial({
             color: bodyCol,
-            metalness: 0.35,
-            roughness: 0.45,
+            metalness: 0.42,
+            roughness: 0.34,
           });
           const wingMat = new THREE.MeshStandardMaterial({
             color: accentCol,
-            metalness: 0.28,
-            roughness: 0.48,
+            metalness: 0.3,
+            roughness: 0.42,
           });
           const propMat = new THREE.MeshStandardMaterial({
             color: dark,
             metalness: 0.45,
             roughness: 0.42,
           });
+          const trimMat = new THREE.MeshStandardMaterial({
+            color: 0xe2e8f0,
+            metalness: 0.55,
+            roughness: 0.32,
+          });
+          const glowMat = new THREE.MeshStandardMaterial({
+            color: lightCol,
+            emissive: lightCol,
+            emissiveIntensity: 0.35,
+            metalness: 0.1,
+            roughness: 0.6,
+          });
 
-          const fuselage = new THREE.Mesh(new THREE.BoxGeometry(3.2, 2.4, 11), bodyMat);
+          const fuselage = new THREE.Mesh(new THREE.BoxGeometry(3.8, 2.7, 12), bodyMat);
           fuselage.castShadow = true;
           fuselage.receiveShadow = true;
           group.add(fuselage);
 
-          const wings = new THREE.Mesh(new THREE.BoxGeometry(15, 0.55, 4.2), wingMat);
-          wings.position.set(0, 0.2, -0.8);
+          const wings = new THREE.Mesh(new THREE.BoxGeometry(15.8, 0.6, 4.5), wingMat);
+          wings.position.set(0, 0.25, -0.65);
           wings.castShadow = true;
           wings.receiveShadow = true;
           group.add(wings);
 
-          const nose = new THREE.Mesh(new THREE.SphereGeometry(2, 10, 8), bodyMat);
-          nose.position.set(0, 0, 6.2);
+          const canopy = new THREE.Mesh(new THREE.SphereGeometry(1.9, 14, 10), trimMat);
+          canopy.position.set(0, 0.8, 4.2);
+          canopy.scale.set(1, 0.75, 1.35);
+          canopy.castShadow = true;
+          group.add(canopy);
+
+          const nose = new THREE.Mesh(new THREE.ConeGeometry(1.45, 3.5, 12), bodyMat);
+          nose.rotation.x = Math.PI / 2;
+          nose.position.set(0, 0.05, 7.3);
           nose.castShadow = true;
           group.add(nose);
 
-          const tail = new THREE.Mesh(new THREE.BoxGeometry(0.45, 3.2, 2.4), wingMat);
-          tail.position.set(0, 1.1, -5.2);
-          tail.castShadow = true;
-          group.add(tail);
+          const dorsal = new THREE.Mesh(new THREE.BoxGeometry(0.45, 1.2, 9.0), wingMat);
+          dorsal.position.set(0, 1.2, -0.4);
+          dorsal.castShadow = true;
+          group.add(dorsal);
+
+          const tailLeft = new THREE.Mesh(new THREE.BoxGeometry(0.35, 2.4, 2.2), wingMat);
+          tailLeft.position.set(-0.9, 1.2, -5.6);
+          tailLeft.castShadow = true;
+          group.add(tailLeft);
+          const tailRight = new THREE.Mesh(new THREE.BoxGeometry(0.35, 2.4, 2.2), wingMat);
+          tailRight.position.set(0.9, 1.2, -5.6);
+          tailRight.castShadow = true;
+          group.add(tailRight);
+
+          const stripe = new THREE.Mesh(new THREE.BoxGeometry(2.0, 0.16, 8.2), glowMat);
+          stripe.position.set(0, 1.36, -0.05);
+          group.add(stripe);
 
           const boomY = 1.35;
           const boomZ = 0.4;
-          const b1 = new THREE.Mesh(new THREE.CylinderGeometry(0.35, 0.35, 13.5, 8), propMat);
+          const b1 = new THREE.Mesh(new THREE.CylinderGeometry(0.32, 0.32, 13.8, 10), propMat);
           b1.rotation.z = Math.PI / 2;
           b1.position.set(0, boomY, boomZ);
           b1.castShadow = true;
           group.add(b1);
-          const b2 = new THREE.Mesh(new THREE.CylinderGeometry(0.35, 0.35, 13.5, 8), propMat);
+          const b2 = new THREE.Mesh(new THREE.CylinderGeometry(0.32, 0.32, 13.8, 10), propMat);
           b2.rotation.x = Math.PI / 2;
           b2.position.set(0, boomY, boomZ);
           b2.castShadow = true;
@@ -497,11 +624,18 @@
             [0, boomY, -5.8],
           ];
           motorPts.forEach(([px, py, pz]) => {
-            const ring = new THREE.Mesh(new THREE.TorusGeometry(1.35, 0.12, 6, 16), propMat);
+            const ring = new THREE.Mesh(new THREE.TorusGeometry(1.42, 0.14, 8, 18), propMat);
             ring.position.set(px, py, pz);
             ring.rotation.x = Math.PI / 2;
             ring.castShadow = true;
             group.add(ring);
+            const hub = new THREE.Mesh(new THREE.CylinderGeometry(0.35, 0.35, 0.55, 10), trimMat);
+            hub.position.set(px, py, pz);
+            hub.castShadow = true;
+            group.add(hub);
+            const navLight = new THREE.Mesh(new THREE.SphereGeometry(0.2, 8, 8), glowMat);
+            navLight.position.set(px, py + 0.32, pz);
+            group.add(navLight);
           });
 
           group.userData.lastDir = new THREE.Vector3(team === "red" ? -1 : 1, 0, 0);
@@ -623,6 +757,7 @@
             mesh.visible = isAlive;
             const curPos3 = envToThree(ex, ey, ez);
             mesh.position.copy(curPos3);
+            const floorPos3 = envToThree(ex, ey, 0.03);
             const vArr = state.velocities && state.velocities[id];
             let vx = 0;
             let vy = 0;
@@ -643,11 +778,30 @@
             }
             mesh.rotation.set(0, mesh.userData.lastYaw, 0);
 
-            // 3D trajectory line for scripted blue cargo drones.
+            // Altitude guide: subtle floor shadow dot only.
+            let shadow = droneShadows[id];
+            if (!shadow) {
+              const sMat = new THREE.MeshBasicMaterial({
+                color: (teams[id] || "blue") === "blue" ? 0x1d4ed8 : 0xb91c1c,
+                transparent: true,
+                opacity: 0.20,
+                depthWrite: false,
+              });
+              shadow = new THREE.Mesh(new THREE.CircleGeometry(2.35, 22), sMat);
+              shadow.rotation.x = -Math.PI / 2;
+              shadow.renderOrder = 8;
+              droneShadows[id] = shadow;
+              altitudeGuideGroup.add(shadow);
+            }
+            shadow.visible = isAlive;
+            shadow.position.copy(floorPos3);
+
+            // 3D trajectory line for all live drones.
+            const teamForTrail = teams[id] || "blue";
             const dtype = state.drone_types?.[id] || "armed";
-            const showCargoTrail = (teams[id] || "blue") === "blue" && dtype === "cargo";
+            const showTrail = true;
             let tr = droneTrails[id];
-            if (!showCargoTrail) {
+            if (!showTrail) {
               if (tr) {
                 if (tr.line.geometry) tr.line.geometry.dispose();
                 if (tr.line.material) tr.line.material.dispose();
@@ -657,20 +811,27 @@
               }
             } else {
               if (!tr) {
+                const isCargo = dtype === "cargo";
                 const mat = new THREE.LineBasicMaterial({
-                  color: 0x2563eb,
+                  color: teamForTrail === "blue" ? 0x2563eb : 0xdc2626,
                   transparent: true,
-                  opacity: 0.88,
+                  opacity: isCargo ? 0.88 : 0.78,
+                  depthTest: false,
+                  depthWrite: false,
                 });
                 tr = {
                   pts: [],
                   line: new THREE.Line(new THREE.BufferGeometry(), mat),
                   last: null,
+                  unseen: 0,
                 };
+                tr.line.renderOrder = 20;
+                tr.line.frustumCulled = false;
                 droneTrails[id] = tr;
                 trailGroup.add(tr.line);
               }
-              tr.line.visible = isAlive;
+              tr.unseen = 0;
+              tr.line.visible = tr.pts.length >= 2 || isAlive;
               if (isAlive) {
                 const moved =
                   !tr.last || curPos3.distanceTo(tr.last) >= TRAIL_MOVE_THRESH_3D;
@@ -708,16 +869,26 @@
                 fireRangeGroup.remove(fireRangeMeshes[id]);
                 delete fireRangeMeshes[id];
               }
+              if (droneShadows[id]) {
+                disposeThreeObjectSubtree(droneShadows[id]);
+                altitudeGuideGroup.remove(droneShadows[id]);
+                delete droneShadows[id];
+              }
               if (droneTrails[id]) {
-                if (droneTrails[id].line.geometry) droneTrails[id].line.geometry.dispose();
-                if (droneTrails[id].line.material) droneTrails[id].line.material.dispose();
-                trailGroup.remove(droneTrails[id].line);
-                delete droneTrails[id];
+                const tr = droneTrails[id];
+                tr.unseen = (tr.unseen || 0) + 1;
+                // Keep trail through brief state/packet dropouts to avoid flicker.
+                if (tr.unseen > 25) {
+                  if (tr.line.geometry) tr.line.geometry.dispose();
+                  if (tr.line.material) tr.line.material.dispose();
+                  trailGroup.remove(tr.line);
+                  delete droneTrails[id];
+                }
               }
             }
           });
 
-          // 3D firing envelopes: horizontal elevation band (not full sphere).
+          // 3D firing envelopes: 360-degree horizontal band with top/bottom dead zones.
           Object.entries(state.positions).forEach(([id, pos]) => {
             if (!pos || pos.length < 2) return;
             if (alive[id] === false) {
@@ -732,27 +903,86 @@
             }
             const team = teams[id] || "blue";
             let fr = fireRangeMeshes[id];
+            const rOut = Math.max(1, Number(state.fire_range) || FIRE_RANGE_M);
+            const rIn = Math.max(0, Math.min(rOut - 1e-3, Number(state.min_fire_distance) || 0));
+            const coneHalfRad = Math.max(
+              0.01,
+              Math.min(Math.PI / 2 - 0.01, Number(state.gun_cone_half_rad) || FIRE_ELEVATION_HALF_RAD),
+            );
+            if (
+              fr &&
+              (
+                Math.abs((fr.userData.rOut || 0) - rOut) > 1e-6 ||
+                Math.abs((fr.userData.rIn || 0) - rIn) > 1e-6 ||
+                Math.abs((fr.userData.coneHalfRad || 0) - coneHalfRad) > 1e-6
+              )
+            ) {
+              disposeThreeObjectSubtree(fr);
+              fireRangeGroup.remove(fr);
+              delete fireRangeMeshes[id];
+              fr = null;
+            }
             if (!fr) {
-              const r = Math.max(1, Number(state.fire_range) || FIRE_RANGE_M);
-              const bandHalfH = Math.max(0.75, r * Math.tan(FIRE_ELEVATION_HALF_RAD));
-              const shellMat = new THREE.MeshBasicMaterial({
+              const outTopY = Math.max(0.5, rOut * Math.sin(coneHalfRad));
+              const outBandRad = Math.max(0.75, rOut * Math.cos(coneHalfRad));
+              const inTopY = rIn * Math.sin(coneHalfRad);
+              const inBandRad = rIn * Math.cos(coneHalfRad);
+              const bandH = Math.max(0.01, outTopY - inTopY);
+              const coneMat = new THREE.MeshBasicMaterial({
                 color: team === "blue" ? 0x3b82f6 : 0xef4444,
                 transparent: true,
-                opacity: 0.1,
+                opacity: 0.14,
                 side: THREE.DoubleSide,
                 depthWrite: false,
               });
-              const shell = new THREE.Mesh(new THREE.CylinderGeometry(r, r, bandHalfH * 2, 48, 1, false), shellMat);
+              // Outer spherical boundary at max fire range.
+              const outerBand = new THREE.Mesh(
+                new THREE.SphereGeometry(
+                  rOut,
+                  48,
+                  24,
+                  0,
+                  Math.PI * 2,
+                  Math.PI / 2 - coneHalfRad,
+                  coneHalfRad * 2,
+                ),
+                coneMat,
+              );
+              const topSurface = new THREE.Mesh(
+                new THREE.CylinderGeometry(outBandRad, inBandRad, bandH, 48, 1, true),
+                coneMat,
+              );
+              topSurface.position.y = (outTopY + inTopY) * 0.5;
+              const botSurface = new THREE.Mesh(
+                new THREE.CylinderGeometry(inBandRad, outBandRad, bandH, 48, 1, true),
+                coneMat,
+              );
+              botSurface.position.y = -(outTopY + inTopY) * 0.5;
+              let innerBand = null;
+              if (rIn > 0.001) {
+                innerBand = new THREE.Mesh(
+                  new THREE.SphereGeometry(
+                    rIn,
+                    48,
+                    24,
+                    0,
+                    Math.PI * 2,
+                    Math.PI / 2 - coneHalfRad,
+                    coneHalfRad * 2,
+                  ),
+                  coneMat,
+                );
+              }
               const edgeMat = new THREE.LineBasicMaterial({
                 color: team === "blue" ? 0x60a5fa : 0xf87171,
                 transparent: true,
-                opacity: 0.36,
+                opacity: 0.42,
               });
               const topRing = new THREE.Line(
                 new THREE.BufferGeometry().setFromPoints(
                   Array.from({ length: 65 }, (_, i) => {
                     const a = (i / 64) * Math.PI * 2;
-                    return new THREE.Vector3(Math.cos(a) * r, bandHalfH, Math.sin(a) * r);
+                    return new THREE.Vector3(Math.cos(a) * outBandRad, outTopY, Math.sin(a) * outBandRad);
                   }),
                 ),
                 edgeMat,
@@ -761,16 +991,63 @@
                 new THREE.BufferGeometry().setFromPoints(
                   Array.from({ length: 65 }, (_, i) => {
                     const a = (i / 64) * Math.PI * 2;
-                    return new THREE.Vector3(Math.cos(a) * r, -bandHalfH, Math.sin(a) * r);
+                    return new THREE.Vector3(Math.cos(a) * outBandRad, -outTopY, Math.sin(a) * outBandRad);
+                  }),
+                ),
+                edgeMat,
+              );
+              const equatorRing = new THREE.Line(
+                new THREE.BufferGeometry().setFromPoints(
+                  Array.from({ length: 65 }, (_, i) => {
+                    const a = (i / 64) * Math.PI * 2;
+                    return new THREE.Vector3(Math.cos(a) * rOut, 0, Math.sin(a) * rOut);
                   }),
                 ),
                 edgeMat,
               );
               fr = new THREE.Group();
-              fr.add(shell);
+              fr.add(outerBand);
+              if (innerBand) fr.add(innerBand);
+              fr.add(topSurface);
+              fr.add(botSurface);
               fr.add(topRing);
               fr.add(botRing);
-              fr.userData.radius = r;
+              fr.add(equatorRing);
+              if (rIn > 0.001) {
+                const innerTopRing = new THREE.Line(
+                  new THREE.BufferGeometry().setFromPoints(
+                    Array.from({ length: 65 }, (_, i) => {
+                      const a = (i / 64) * Math.PI * 2;
+                      return new THREE.Vector3(Math.cos(a) * inBandRad, inTopY, Math.sin(a) * inBandRad);
+                    }),
+                  ),
+                  edgeMat,
+                );
+                const innerBotRing = new THREE.Line(
+                  new THREE.BufferGeometry().setFromPoints(
+                    Array.from({ length: 65 }, (_, i) => {
+                      const a = (i / 64) * Math.PI * 2;
+                      return new THREE.Vector3(Math.cos(a) * inBandRad, -inTopY, Math.sin(a) * inBandRad);
+                    }),
+                  ),
+                  edgeMat,
+                );
+                const innerEquatorRing = new THREE.Line(
+                  new THREE.BufferGeometry().setFromPoints(
+                    Array.from({ length: 65 }, (_, i) => {
+                      const a = (i / 64) * Math.PI * 2;
+                      return new THREE.Vector3(Math.cos(a) * rIn, 0, Math.sin(a) * rIn);
+                    }),
+                  ),
+                  edgeMat,
+                );
+                fr.add(innerTopRing);
+                fr.add(innerBotRing);
+                fr.add(innerEquatorRing);
+              }
+              fr.userData.rOut = rOut;
+              fr.userData.rIn = rIn;
+              fr.userData.coneHalfRad = coneHalfRad;
               fireRangeMeshes[id] = fr;
               fireRangeGroup.add(fr);
             }
@@ -779,6 +1056,7 @@
             const ez = pos.length > 2 ? Number(pos[2]) || 0 : 0;
             fr.visible = true;
             fr.position.copy(envToThree(ex, ey, ez));
+            fr.rotation.set(0, 0, 0);
           });
 
           while (targetGroup.children.length) {
@@ -857,6 +1135,7 @@
           linkMat.dispose();
           disposeGroup(targetGroup);
           disposeGroup(trailGroup);
+          disposeGroup(altitudeGuideGroup);
           disposeGroup(droneGroup);
           disposeGroup(wreckGroup);
           disposeGroup(fireRangeGroup);
@@ -866,7 +1145,9 @@
           Object.keys(wreckMarkers).forEach((k) => delete wreckMarkers[k]);
           Object.keys(fireRangeMeshes).forEach((k) => delete fireRangeMeshes[k]);
           Object.keys(droneTrails).forEach((k) => delete droneTrails[k]);
+          Object.keys(droneShadows).forEach((k) => delete droneShadows[k]);
           activeBullets.splice(0, activeBullets.length);
+          skyTex.dispose();
           renderer.dispose();
           if (renderer.domElement.parentNode === mountEl) mountEl.removeChild(renderer.domElement);
         }
@@ -1339,6 +1620,17 @@
         const [testPaused, setTestPaused] = useState(false);
         const [simError, setSimError] = useState("");
         const [simFinished, setSimFinished] = useState(false);
+        const [simStatus, setSimStatus] = useState({
+          arena_created: false,
+          run_started: false,
+          frames_received: 0,
+          last_step: 0,
+        });
+        const simStateWatchdogRef = useRef(null);
+        const activeRunIdRef = useRef(null);
+        const simPollRef = useRef(null);
+        const simReceivedStateRef = useRef(false);
+        const simRunStartedAtRef = useRef(0);
         const [lastState, setLastState] = useState(null);
         const [hoveredDrone, setHoveredDrone] = useState(null);
         const [selectedDrone, setSelectedDrone] = useState(null);
@@ -1374,8 +1666,7 @@
           fetch("/train/config").then(r=>r.json()).then(d => {
             if (d.team_size) {
               const raw = Math.max(2, Math.min(40, Number(d.team_size) || 10));
-              const even = raw % 2 === 0 ? raw : raw + 1;
-              setTeamSize(Math.min(40, even));
+              setTeamSize(raw);
             }
             if (d.max_steps) setMaxSteps(d.max_steps);
           }).catch(()=>{});
@@ -1406,7 +1697,10 @@
             const fmt = n => String(Math.floor(n)).padStart(2,"0");
             const fmtLog = (s, line) => {
               const ts = s >= 3600 ? `${Math.floor(s/3600)}:${fmt((s%3600)/60)}:${fmt(s%60)}` : `${Math.floor(s/60)}:${fmt(s%60)}`;
-              return (line||"").replace(/^\[WORKER\]\s*/, `[${ts}] `);
+              return {
+                time: `[${ts}]`,
+                text: (line||"").replace(/^\[WORKER\]\s*/, ""),
+              };
             };
             if (Array.isArray(data.log_history) && data.log_history.length) {
               setTrainLog(data.log_history.map(e => fmtLog(e.elapsed_seconds??0, e.log_line)));
@@ -1422,8 +1716,22 @@
           });
 
           socket.on("test_state", state => {
+            if (
+              activeRunIdRef.current != null &&
+              (state?.run_id == null || Number(state.run_id) !== activeRunIdRef.current)
+            ) return;
             setTestRunning(true);
             setSimError("");
+            simReceivedStateRef.current = true;
+            setSimStatus(prev => ({
+              ...prev,
+              frames_received: (prev.frames_received || 0) + 1,
+              last_step: Number(state?.step || 0),
+            }));
+            if (simStateWatchdogRef.current) {
+              clearTimeout(simStateWatchdogRef.current);
+              simStateWatchdogRef.current = null;
+            }
             const trail = trailRef.current;
             const prev = prevStateRef.current;
             // Age existing trail points first; then append fresh points only for
@@ -1466,14 +1774,81 @@
             // this state; syncing raw positions each packet causes visible stutter.
           });
           socket.on("test_start", (data) => {
+            setSimStatus(prev => ({
+              ...prev,
+              run_started: true,
+              frames_received: 0,
+            }));
+            activeRunIdRef.current = (data && Number.isFinite(Number(data.run_id))) ? Number(data.run_id) : null;
             trailRef.current={}; prevStateRef.current=null; visualEvents=[]; displayPosRef.current={};
             battle3dApiRef.current?.resetTrails?.();
             const ep = Number(data?.episodes_total);
             setSimSnapshotEpisode(Number.isFinite(ep) ? Math.max(0, Math.floor(ep)) : null);
           });
-          socket.on("test_done", () => { trailRef.current={}; prevStateRef.current=null; setTestRunning(false); setTestPaused(false); setSimFinished(true); });
+          socket.on("test_done", (d) => {
+            if (
+              activeRunIdRef.current != null &&
+              (d?.run_id == null || Number(d.run_id) !== activeRunIdRef.current)
+            ) return;
+            // Back-compat for servers that do not tag run_id: ignore stale/early done
+            // events that arrive right after start before any frame is received.
+            if (
+              activeRunIdRef.current == null &&
+              !simReceivedStateRef.current &&
+              (Date.now() - simRunStartedAtRef.current) < 2500
+            ) return;
+            trailRef.current = {};
+            prevStateRef.current = null;
+            visualEvents = [];
+            displayPosRef.current = {};
+            battle3dApiRef.current?.resetTrails?.();
+            activeRunIdRef.current = null;
+            if (simStateWatchdogRef.current) {
+              clearTimeout(simStateWatchdogRef.current);
+              simStateWatchdogRef.current = null;
+            }
+            if (simPollRef.current) {
+              clearInterval(simPollRef.current);
+              simPollRef.current = null;
+            }
+            if (d?.message) setSimError(String(d.message));
+            setSimStatus(prev => ({ ...prev, run_started: false }));
+            setTestRunning(false); setTestPaused(false); setSimFinished(true);
+          });
           return () => socket.disconnect();
         }, []);
+
+        useEffect(() => {
+          if (!testRunning) {
+            if (simPollRef.current) {
+              clearInterval(simPollRef.current);
+              simPollRef.current = null;
+            }
+            return;
+          }
+          if (simPollRef.current) clearInterval(simPollRef.current);
+          simPollRef.current = setInterval(async () => {
+            try {
+              const r = await fetch("/test/state");
+              const d = await r.json();
+              if (!r.ok || d?.status === "error") return;
+              if (d?.status !== "running" || !d?.state) return;
+              // Fallback path when socket frames are delayed/dropped.
+              setLastState(d.state);
+              if (d.state.game_over) {
+                setTestRunning(false);
+                setTestPaused(false);
+                setSimFinished(true);
+              }
+            } catch (_) {}
+          }, 350);
+          return () => {
+            if (simPollRef.current) {
+              clearInterval(simPollRef.current);
+              simPollRef.current = null;
+            }
+          };
+        }, [testRunning]);
 
         useEffect(() => { lastStateRef.current = lastState; }, [lastState]);
         useEffect(() => { testRunningRef.current = testRunning; }, [testRunning]);
@@ -1825,6 +2200,14 @@
           }
         };
 
+        const clearSimVisualBuffers = () => {
+          trailRef.current = {};
+          prevStateRef.current = null;
+          visualEvents = [];
+          displayPosRef.current = {};
+          battle3dApiRef.current?.resetTrails?.();
+        };
+
         const handleStartSim = async () => {
           if (testRunning) {
             if (testPaused) { socketRef.current?.emit("test_resume"); setTestPaused(false); }
@@ -1832,21 +2215,34 @@
             return;
           }
           setSimError("");
+          activeRunIdRef.current = null;
+          simReceivedStateRef.current = false;
+          simRunStartedAtRef.current = Date.now();
           const compBody = {composition:{blue:blueComp, red:redComp}};
-          let cur = lastStateRef.current;
-          // If last snapshot is terminal, create a fresh arena before starting.
-          if (!cur?.positions || cur?.game_over) {
+          const curState = lastStateRef.current;
+          // First click creates/refreshes arena only; second click starts battle.
+          if (!curState?.positions || curState?.game_over) {
             const res = await fetch("/test/create",{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify(compBody)});
             const d = await res.json().catch(() => ({}));
             if (!res.ok || !d?.state) {
               setSimError(d?.message || "Could not create arena.");
               return;
             }
+            clearSimVisualBuffers();
             setLastState(d.state);
+            setSimStatus(prev => ({
+              ...prev,
+              arena_created: true,
+              run_started: false,
+              frames_received: 0,
+              last_step: Number(d?.state?.step || 0),
+            }));
             battle3dApiRef.current?.sync(d.state);
             drawState(d.state, canvasRef.current, trailRef.current);
-            cur = d.state;
+            setSimFinished(false);
+            return;
           }
+          const cur = curState;
           setTestRunning(true); setSimFinished(false); displayPosRef.current={};
           const runRes = await fetch("/test/run",{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify({
             steps:simSteps,
@@ -1863,18 +2259,67 @@
             setTestPaused(false);
             setSimFinished(true);
             setSimError(runData?.message || "Battle failed to start.");
+            setSimStatus(prev => ({ ...prev, run_started: false }));
             return;
           }
+          // Bind active run immediately from HTTP response in case socket `test_start`
+          // is delayed/missed; this prevents stale `test_done` from cancelling the run.
+          if (Number.isFinite(Number(runData?.run_id))) {
+            activeRunIdRef.current = Number(runData.run_id);
+          }
+          if (simStateWatchdogRef.current) clearTimeout(simStateWatchdogRef.current);
+          simStateWatchdogRef.current = setTimeout(() => {
+            setTestRunning(false);
+            setTestPaused(false);
+            setSimFinished(true);
+            setSimError("Battle produced no frames. Restart server and try again.");
+            setSimStatus(prev => ({ ...prev, run_started: false }));
+          }, 8000);
         };
 
         const handleReset = async () => {
-          if (testRunning) { socketRef.current?.emit("test_abort"); setTestRunning(false); setTestPaused(false); setSimFinished(true); return; }
+          if (testRunning) {
+            socketRef.current?.emit("test_abort");
+            setTestRunning(false);
+            setTestPaused(false);
+            setSimFinished(true);
+            setSelectedDrone(null);
+            setHoveredDrone(null);
+            clearSimVisualBuffers();
+            return;
+          }
           setSimError("");
-          setSimFinished(false); setSelectedDrone(null); setHoveredDrone(null); trailRef.current={}; prevStateRef.current=null; visualEvents=[]; displayPosRef.current={};
+          activeRunIdRef.current = null;
+          simReceivedStateRef.current = false;
+          simRunStartedAtRef.current = 0;
+          if (simStateWatchdogRef.current) {
+            clearTimeout(simStateWatchdogRef.current);
+            simStateWatchdogRef.current = null;
+          }
+          if (simPollRef.current) {
+            clearInterval(simPollRef.current);
+            simPollRef.current = null;
+          }
+          setSimFinished(false);
+          setSelectedDrone(null);
+          setHoveredDrone(null);
+          clearSimVisualBuffers();
+          setSimStatus({
+            arena_created: false,
+            run_started: false,
+            frames_received: 0,
+            last_step: 0,
+          });
           const res = await fetch("/test/create",{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify({composition:{blue:blueComp,red:redComp}})});
           const d = await res.json();
           if (d.state) {
             setLastState(d.state);
+            setSimStatus({
+              arena_created: true,
+              run_started: false,
+              frames_received: 0,
+              last_step: Number(d?.state?.step || 0),
+            });
             battle3dApiRef.current?.sync(d.state);
             drawState(d.state, canvasRef.current, trailRef.current);
           }
@@ -1901,7 +2346,7 @@
               </div>
 
               <div className="controls">
-                <label>Total drones: <input type="number" min={2} max={40} step={2} value={teamSize} disabled={trainState.status==="training"} onChange={e=>{ const raw=Math.max(2,Math.min(40,+e.target.value||10)); const even=raw%2===0?raw:raw+1; setTeamSize(Math.min(40, even)); }} style={{width:"62px"}} /></label>
+                <label>Total drones (red): <input type="number" min={2} max={40} step={1} value={teamSize} disabled={trainState.status==="training"} onChange={e=>{ const raw=Math.max(2,Math.min(40,+e.target.value||10)); setTeamSize(raw); }} style={{width:"80px"}} /></label>
                 <label>Steps: <input type="number" min={50} max={10000} step={50} value={maxSteps} disabled={trainState.status==="training"} onChange={e=>setMaxSteps(Math.max(50,Math.min(10000,+e.target.value||500)))} style={{width:"72px"}} /></label>
               </div>
               <div className="controls">
@@ -1923,10 +2368,23 @@
                 <span>Iter {trainState.iteration} · {timeStr} · Ep {trainState.episodes_total} · Reward {trainState.episode_reward_mean.toFixed(2)}</span>
               </div>
 
-              <div style={{marginTop:"6px",padding:"8px 10px",background:"#f8fafc",borderRadius:"8px",fontFamily:"monospace",fontSize:"0.68rem",color:"#475569",height:"620px",overflowY:"auto",border:"1px solid #e2e8f0"}}>
+              <div style={{marginTop:"6px",padding:"8px 10px",background:"#f8fafc",borderRadius:"8px",fontFamily:"monospace",fontSize:"0.68rem",color:"#475569",height:"700px",overflowY:"auto",border:"1px solid #e2e8f0"}}>
                 {trainLog.length===0
                   ? <span style={{color:"#94a3b8"}}>No training output yet</span>
-                  : trainLog.map((l,i) => <div key={i} style={{marginBottom:"2px"}}>{l}</div>)}
+                  : trainLog.map((l,i) => {
+                      const row = (typeof l === "string")
+                        ? (() => {
+                            const m = l.match(/^(\[[^\]]+\])\s*(.*)$/);
+                            return { time: m ? m[1] : "", text: m ? m[2] : l };
+                          })()
+                        : { time: l?.time || "", text: l?.text || "" };
+                      return (
+                        <div key={i} style={{marginBottom:"2px",display:"grid",gridTemplateColumns:"58px 1fr",columnGap:"8px",alignItems:"start"}}>
+                          <span style={{whiteSpace:"nowrap",color:"#64748b"}}>{row.time}</span>
+                          <span style={{whiteSpace:"pre-wrap",overflowWrap:"anywhere"}}>{row.text}</span>
+                        </div>
+                      );
+                    })}
               </div>
             </div>
 
@@ -2017,6 +2475,14 @@
                   {testRunning ? (testPaused?"▶ Resume":"⏸ Pause") : (lastState?"Start Battle":"Create Arena")}
                 </button>
                 <button className="btn-outline" onClick={handleReset}>{testRunning?"Stop":"Reset"}</button>
+              </div>
+              <div className="status-bar" style={{marginTop:"2px"}}>
+                <span>
+                  arena_created: {simStatus.arena_created ? "yes" : "no"} ·
+                  run_started: {simStatus.run_started ? "yes" : "no"} ·
+                  frames_received: {simStatus.frames_received} ·
+                  last_step: {simStatus.last_step}
+                </span>
               </div>
 
               <div className="sim-canvas-row">

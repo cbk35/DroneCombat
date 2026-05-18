@@ -2,6 +2,8 @@
 
 import json
 import math
+import os
+from typing import Any, NamedTuple
 
 import gymnasium as gym
 import numpy as np
@@ -19,9 +21,10 @@ MIN_FIRE_DISTANCE = 5.0
 MAX_SPEED = 30.0  # max horizontal speed in the xy plane
 MAX_CLIMB_M_S = 5.0  # max vertical speed |vz|
 TIMESTEP_SEC = 0.1
-MAX_ACCEL = 2.0
-# Narrow elevation cone (half-angle from horizontal toward LOS), degrees.
-GUN_ELEVATION_CONE_HALF_DEG = 10.0
+# Red only: max rate of change of horizontal speed and vertical speed (m/s² → m/s per step × TIMESTEP_SEC).
+RED_MAX_ACCEL = 5.0
+# Elevation cone (half-angle from horizontal toward LOS), degrees.
+GUN_ELEVATION_CONE_HALF_DEG = 20.0
 
 BASE_LIFETIME_SEC = 1800.0
 ENERGY_COEF_SQ = 0.005
@@ -59,12 +62,14 @@ def _can_ram(dtype: str) -> bool:
 #   [px, py, pz, vx, vy, vz, energy, border_xy, border_z, ammo_frac,
 #    is_master, connected_to_master, team_alive_ratio, enemy_alive_ratio,
 #    type_one_hot(4),
-#    rel toward closest point on assigned cylinder axis (x,y,z / field),  # blue cargo; others 0
+#    rel toward nav: blue cargo → assigned cylinder axis; red → nearest cargo (lead blend),
 #    norm_fire_range_m,
 #    target slots: per slot (x/fsx, y/fsy, z/fsz, active) × MAX_TARGET_SLOTS]
 _OWN_STATUS_DIM = 8  # energy, border_xy, border_z, ammo, is_master, connected, team_ratio, enemy_ratio
 _OWN_CORE_DIM = 3 + 3 + _OWN_STATUS_DIM + NUM_DRONE_TYPES + 3 + 1
 OWN_DIM = _OWN_CORE_DIM + TARGET_OBS_DIM
+# Objective map slots start after own_core (weapon range + chase hints must stay below this).
+OWN_IDX_OBJECTIVE_TAIL_START = _OWN_CORE_DIM
 FRIENDLY_DIM = 8
 ENEMY_DIM = 8
 OWN_IDX_TARGET_REL_X = 3 + 3 + _OWN_STATUS_DIM + NUM_DRONE_TYPES
@@ -138,6 +143,20 @@ def _type_one_hot(dtype: str) -> list[float]:
     return [1.0 if i == idx else 0.0 for i in range(NUM_DRONE_TYPES)]
 
 
+class _EpisodeTermSnapshot(NamedTuple):
+    """Lifecycle / objective flags for episode termination (shared by step + out-of-band deaths)."""
+
+    convoy_success: bool
+    blue_alive: int
+    red_alive: int
+    blue_cargo_alive: int
+    has_convoy_objective: bool
+    convoy_fail: bool
+    red_eliminated: bool
+    blue_eliminated: bool
+    done: bool
+
+
 class DogfightEnv(MultiAgentEnv):
     """
     Two-team drone dogfight with typed drones.
@@ -177,7 +196,7 @@ class DogfightEnv(MultiAgentEnv):
     # - Red  = blockade. Full-field sensing + all target locations; guns still use fire_range only.
     # These magnitudes are chosen to be strong but not overwhelmingly larger
     # than kill / team-win rewards once scaled by reward_scale.
-    CONVOY_TARGET_RADIUS = 36.0
+    CONVOY_TARGET_RADIUS = 40.0
     # One-time individual reward for the cargo drone that reaches its assigned target.
     REWARD_CARGO_ARRIVAL_SUCCESS = 640.0
     REWARD_CARGO_KILL_RED = 48.0           # extra for red when killing blue cargo
@@ -192,31 +211,32 @@ class DogfightEnv(MultiAgentEnv):
     REWARD_CARGO_NOT_TOWARD_PENALTY = -0.22
     # Additional penalty per meter moved away from target (capped in step logic).
     REWARD_CARGO_AWAY_PER_M = -0.9
-    # Red armed search shaping: when no blue is in local camera range, encourage
-    # movement/patrol so they don't idle and miss the fight.
-    REWARD_RED_ARMED_SEARCH_BONUS = 0.0
-    REWARD_RED_ARMED_IDLE_PENALTY = 0.0
-    # Interceptor / armed_interceptor: when an enemy is in *camera* range, push
-    # aggressive closing for ram (radial velocity toward nearest visible enemy).
-    REWARD_INTERCEPTOR_RAM_CHASE = 52.0
-    REWARD_INTERCEPTOR_VISIBLE_NO_CLOSE = -0.22
-    # All red roles: pursue every live blue — closing speed toward each, weighted by range
-    # so remote convoy members still attract interceptors.
-    REWARD_RED_CHASE_ALL_BLUES = 68.0
-    # Red *armed* drones get stronger closing-speed credit toward blues.
-    RED_ARMED_CHASE_BLUE_MULT = 1.55
-    RED_CHASE_DIST_SCALE_M = 520.0
-    REWARD_RED_NO_CLOSING_ON_BLUES = -0.18
-    RED_ARMED_NO_CLOSING_MULT = 1.45
-    # Scripted blue behavior + simplified red-only objective shaping.
+    # Scripted blue behavior + minimal red shaping toward intercepting cargo.
     BLUE_SCRIPT_SPEED_MIN = 10.0
     BLUE_SCRIPT_SPEED_MAX = 22.0
-    REWARD_RED_INTERCEPT_PROGRESS_PER_M = 0.22
-    REWARD_RED_NO_INTERCEPT_PROGRESS = -0.05
-    REWARD_RED_CARGO_ESCAPE_PENALTY = -80.0
-    REWARD_RED_INTERCEPT_SUCCESS = 60.0
+    # Sparse / terminal reds objective (convoy intercepted vs escaped) unchanged below.
+    REWARD_RED_CARGO_ESCAPE_PENALTY = -120.0
+    REWARD_RED_INTERCEPT_SUCCESS = 120.0
+    REWARD_RED_DEATH = -22.0
+    # Dense: reduce 3D distance to nearest live cargo (cap per step); small slack when not
+    # closing; bonus in gun-range annulus. Altitude/cut-off/time/velocity gates removed —
+    # 3D closure already couples horizontal + vertical pursuit.
+    REWARD_RED_INTERCEPT_PROGRESS_PER_M = 1.05
+    REWARD_RED_NO_CLOSURE_STEP = -0.11
+    RED_CLOSURE_PROGRESS_CAP_M = 6.0
+    REWARD_RED_IN_RANGE_BONUS = 0.16
+    # Terminal-pursuit assist: when XY-close but altitude-misaligned, prioritize
+    # vertical alignment instead of wide lateral peel-away.
+    RED_CLOSE_ALTITUDE_ALIGN_DXY_M = 120.0
+    RED_CLOSE_ALTITUDE_ALIGN_ERR_M = 10.0
+    RED_CLOSE_ALTITUDE_SPEED_CAP_FRAC = 0.28
+    RED_CLOSE_ALTITUDE_MAX_HEADING_NORM = 0.22
+    # Default intercept lead (seconds): blend target toward cargo velocity × time when computing
+    # pursuit reference for action smoothing / urgency (helps when convoy moves toward objectives).
+    RED_PURSUIT_LEAD_SEC = 0.55
 
-    # Keys for cumulative_reward_breakdown (viz / tooltip only).
+    # Keys for cumulative_reward_breakdown (viz / tooltip only). Keep legacy keys
+    # so existing UI consumers remain backward compatible.
     _REWARD_BREAKDOWN_KEYS = (
         "death",
         "enemy_kill",
@@ -254,7 +274,109 @@ class DogfightEnv(MultiAgentEnv):
         self.camera_range = config.get("camera_range", CAMERA_RANGE)
         self.fire_range = config.get("fire_range", FIRE_RANGE)
         self.min_fire_distance = float(config.get("min_fire_distance", MIN_FIRE_DISTANCE))
-        self.max_speed = config.get("max_speed", MAX_SPEED)
+        self.max_speed = float(config.get("max_speed", MAX_SPEED))
+        # Optional asymmetric speed cap: useful for training red-only speed advantage
+        # without affecting simulation defaults.
+        self.red_max_speed = float(config.get("red_max_speed", self.max_speed))
+        self.red_max_accel = float(config.get("red_max_accel", RED_MAX_ACCEL))
+        # Training knobs to prevent red policy from collapsing to near-stationary behavior.
+        self.red_min_speed_frac = float(np.clip(config.get("red_min_speed_frac", 0.0), 0.0, 1.0))
+        self.red_fire_stops_movement = bool(config.get("red_fire_stops_movement", True))
+        # Fire-action trigger thresholds. Lower red threshold helps reduce "in-range hesitation".
+        self.fire_threshold = float(np.clip(config.get("fire_threshold", 0.5), 0.0, 1.0))
+        self.red_fire_threshold = float(np.clip(config.get("red_fire_threshold", 0.25), 0.0, 1.0))
+        # Red action filtering: smooth enough to avoid twitching, but agile under pursuit pressure.
+        # `red_action_smoothing` is kept as backward-compatible alias for base value.
+        base_smooth = float(np.clip(config.get("red_action_smoothing", 0.22), 0.0, 0.98))
+        self.red_action_smoothing = base_smooth
+        self.red_action_smoothing_urgent = float(
+            np.clip(config.get("red_action_smoothing_urgent", 0.011), 0.0, 0.95)
+        )
+        # Tiny command deadband to ignore noise-scale policy dithering.
+        self.red_action_deadband = float(np.clip(config.get("red_action_deadband", 0.015), 0.0, 0.25))
+        # Keep climb more responsive than heading/throttle when altitude mismatch is large.
+        self.red_action_deadband_climb = float(np.clip(config.get("red_action_deadband_climb", 0.01), 0.0, 0.25))
+        self.red_close_altitude_align_dxy_m = float(
+            config.get("red_close_altitude_align_dxy_m", self.RED_CLOSE_ALTITUDE_ALIGN_DXY_M)
+        )
+        self.red_close_altitude_align_err_m = float(
+            config.get("red_close_altitude_align_err_m", self.RED_CLOSE_ALTITUDE_ALIGN_ERR_M)
+        )
+        self.red_close_altitude_speed_cap_frac = float(np.clip(
+            config.get("red_close_altitude_speed_cap_frac", self.RED_CLOSE_ALTITUDE_SPEED_CAP_FRAC), 0.05, 1.0
+        ))
+        self.red_close_altitude_max_heading_norm = float(np.clip(
+            config.get("red_close_altitude_max_heading_norm", self.RED_CLOSE_ALTITUDE_MAX_HEADING_NORM), 0.02, 1.0
+        ))
+        # Predictive pursuit: aim slightly ahead of cargo using its velocity (reduces lag vs straight-line convoy).
+        # Set to 0 to disable (legacy pure geometric pursuit for smoothing urgencies only).
+        self.red_pursuit_lead_sec = float(max(0.0, config.get("red_pursuit_lead_sec", self.RED_PURSUIT_LEAD_SEC)))
+        # When radial closure is negative (cargo opening range / passing), widen lead distance cap.
+        self.red_pursuit_lead_frac_neutral = float(
+            np.clip(config.get("red_pursuit_lead_frac_neutral", 0.45), 0.12, 0.98)
+        )
+        self.red_pursuit_lead_frac_extra_bad_closure = float(
+            np.clip(config.get("red_pursuit_lead_frac_extra_bad_closure", 0.55), 0.0, 1.75)
+        )
+        self.red_pursuit_lead_opening_ref_mps = float(
+            max(2.5, float(config.get("red_pursuit_lead_opening_ref_mps", 9.0)))
+        )
+        # Do not freeze for aimed fire when pursuit geometry demands maneuver.
+        self.red_fire_stop_min_closure_mps = float(config.get("red_fire_stop_min_closure_mps", -1.65))
+        self.red_fire_stop_max_heading_err = float(
+            np.clip(config.get("red_fire_stop_max_heading_err", 0.36), 0.06, 0.98)
+        )
+        self.red_chase_urgency_opening_boost_scale = float(
+            np.clip(config.get("red_chase_urgency_opening_boost_scale", 0.72), 0.0, 2.5)
+        )
+        # Skip tight altitude-terminal caps when we need lateral chase (cargo passed / cross-track).
+        self.red_alt_cap_skip_heading_err = float(
+            np.clip(config.get("red_alt_cap_skip_heading_err", 0.34), 0.08, 0.98)
+        )
+        self.red_alt_cap_skip_closure_mps = float(config.get("red_alt_cap_skip_closure_mps", -0.35))
+        # Pursuit geometry: stronger response when cargo cuts across LOS / bearing jumps.
+        self.red_turn_assist_enabled = bool(config.get("red_turn_assist_enabled", True))
+        self.red_turn_assist_heading_err_floor = float(
+            np.clip(config.get("red_turn_assist_heading_err_floor", 0.04), 0.0, 0.95)
+        )
+        self.red_turn_assist_heading_err_span = float(
+            max(1e-3, float(config.get("red_turn_assist_heading_err_span", 0.24)))
+        )
+        self.red_turn_assist_curve_power = float(
+            np.clip(config.get("red_turn_assist_curve_power", 1.45), 1.0, 5.0)
+        )
+        self.red_turn_gain_heading_err_scale = float(
+            np.clip(config.get("red_turn_gain_heading_err_scale", 0.78), 0.0, 3.0)
+        )
+        self.red_turn_gain_max_multiplier = float(
+            np.clip(config.get("red_turn_gain_max_multiplier", 1.88), 1.0, 3.0)
+        )
+        self.red_heading_deadband_shrink_gain = float(
+            np.clip(config.get("red_heading_deadband_shrink_gain", 3.4), 0.0, 12.0)
+        )
+        self.red_heading_deadband_min_scale = float(
+            np.clip(config.get("red_heading_deadband_min_scale", 0.045), 0.01, 1.0)
+        )
+        self.red_bearing_shift_scale_rad = float(
+            max(0.05, float(config.get("red_bearing_shift_scale_rad", 0.17)))
+        )
+        self.red_cross_track_urgency_scale = float(
+            np.clip(config.get("red_cross_track_urgency_scale", 0.76), 0.0, 2.5)
+        )
+        self.red_cross_track_ref_mps = float(
+            max(1.0, float(config.get("red_cross_track_ref_mps", 11.0)))
+        )
+        # Max yaw per control step (policy cmd ±1 saturates turn). Raised vs π/2 for sharp direction changes.
+        self.red_max_turn_rad_step = float(
+            np.clip(
+                float(config.get("red_max_turn_rad_step", math.pi * 2.0 / 2.58)),
+                math.radians(48.0),
+                math.radians(158.0),
+            )
+        )
+        self.red_chase_urgency_alpha_gain = float(
+            np.clip(float(config.get("red_chase_urgency_alpha_gain", 1.22)), 1.0, 2.0)
+        )
         self.max_climb_m_s = float(config.get("max_climb_m_s", MAX_CLIMB_M_S))
         self.base_lifetime_sec = float(config.get("base_lifetime_sec", BASE_LIFETIME_SEC))
         self.reward_scale = float(config.get("reward_scale", 1.0))
@@ -380,6 +502,20 @@ class DogfightEnv(MultiAgentEnv):
         self._wall_contact_grace: dict[str, int] = {}
         self._blue_script_speed: dict[str, float] = {}
         self._prev_red_cargo_dist: dict[str, float] = {}
+        self._prev_red_focus_cargo: dict[str, str] = {}
+        self._prev_red_actions: dict[str, np.ndarray] = {}
+        self._prev_red_target_u: dict[str, np.ndarray] = {}
+        self._kpi_log_path = str(config.get("kpi_log_path") or "")
+        self._kpi_steps_total = 0
+        self._kpi_steps_cargo_in_range = 0
+        self._kpi_min_red_cargo_dist_sum = 0.0
+        self._kpi_min_red_cargo_dist_count = 0
+        # Optional training mode: vary active blue cargo count each episode.
+        self._random_blue_cargo_each_episode = bool(config.get("random_blue_cargo_each_episode", False))
+        rb_min = int(config.get("random_blue_cargo_min", 1))
+        rb_max = int(config.get("random_blue_cargo_max", max(1, self.blue_team_size)))
+        self._random_blue_cargo_min = max(1, rb_min)
+        self._random_blue_cargo_max = max(self._random_blue_cargo_min, rb_max)
 
     def _empty_reward_breakdown(self) -> dict[str, float]:
         return {k: 0.0 for k in self._REWARD_BREAKDOWN_KEYS}
@@ -406,6 +542,88 @@ class DogfightEnv(MultiAgentEnv):
 
     def _is_alive(self, aid: str) -> bool:
         return self.lifetimes.get(aid, 0.0) > 0.0
+
+    def _max_speed_for(self, aid: str) -> float:
+        if self._team_of(aid) == "red":
+            return float(max(1e-6, self.red_max_speed))
+        return float(max(1e-6, self.max_speed))
+
+    def _fire_threshold_for(self, aid: str) -> float:
+        if self._team_of(aid) == "red":
+            return float(self.red_fire_threshold)
+        return float(self.fire_threshold)
+
+    def _red_chase_signals_for_live_cargo(
+        self, aid: str, live_cargo: list[str]
+    ) -> dict[str, Any] | None:
+        """
+        Nearest-live-cargo pursuit geometry including velocity-lead blending.
+        Shared by conditional fire-stop, adaptive lead, smoothing urgency, and alt caps.
+        """
+        if not live_cargo or not self._is_alive(aid):
+            return None
+        STOPPED_TH = 0.01
+        myp_now = self.positions[aid]
+        v_now = self.velocities.get(aid, np.zeros(3, dtype=np.float32))
+        nearest_cid = min(live_cargo, key=lambda cid: _dist(myp_now, self.positions[cid]))
+        nearest_pos = self.positions[nearest_cid]
+        d_near = float(_dist(myp_now, nearest_pos))
+        vec = (nearest_pos - myp_now).astype(np.float32, copy=False)
+        c_vel = self.velocities.get(nearest_cid, np.zeros(3, dtype=np.float32))
+        lead_sec = float(self.red_pursuit_lead_sec)
+        if lead_sec > 0.0:
+            c_speed = float(np.linalg.norm(c_vel))
+            if c_speed > 0.2:
+                dn_pre = float(np.linalg.norm(vec))
+                if dn_pre > 1e-6:
+                    v_rad_pre = float(np.dot(v_now, vec / dn_pre))
+                    opening = max(0.0, float(-v_rad_pre))
+                    # Widen intercept lead when cargo opens range (pass/cross geometries).
+                    open_w = float(
+                        np.clip(opening / max(float(self.red_pursuit_lead_opening_ref_mps), 1e-3), 0.0, 1.0)
+                    )
+                    base_span = float(self.red_pursuit_lead_frac_neutral) + float(
+                        self.red_pursuit_lead_frac_extra_bad_closure
+                    ) * open_w
+                    max_lead_dist = base_span * max(d_near, 8.0)
+                    tau_fg = min(lead_sec, max_lead_dist / max(c_speed, 1e-3))
+                    vec_lead = (nearest_pos + c_vel * float(tau_fg)) - myp_now
+                    if float(np.linalg.norm(vec_lead)) > 1e-3:
+                        vec = vec_lead.astype(np.float32, copy=False)
+        dn = float(np.linalg.norm(vec))
+        dn = max(dn, 1e-6)
+        u = (vec / dn).astype(np.float32, copy=False)
+        v_rad_now = float(np.dot(v_now, u))
+        if float(np.linalg.norm(v_now[:2])) > STOPPED_TH:
+            cur_heading = float(np.arctan2(float(v_now[1]), float(v_now[0])))
+        else:
+            cur_heading = float(self._last_heading.get(aid, 0.0))
+        target_heading_xy = float(math.atan2(float(vec[1]), float(vec[0])))
+        heading_err = abs(_normalize_angle(target_heading_xy - cur_heading)) / math.pi
+        dxy_near = float(_horizontal_dist_xy(myp_now, nearest_pos))
+        alt_err_near = abs(float(nearest_pos[2] - myp_now[2]))
+        u_xy = np.array([float(u[0]), float(u[1])], dtype=np.float64)
+        c_xy = np.array([float(c_vel[0]), float(c_vel[1])], dtype=np.float64)
+        un_xy = float(np.linalg.norm(u_xy))
+        if un_xy > 1e-6:
+            lateral_pass_mps = abs(float((c_xy[0] * u_xy[1] - c_xy[1] * u_xy[0]) / un_xy))
+        else:
+            lateral_pass_mps = float(np.linalg.norm(c_xy))
+        return {
+            "vec": vec,
+            "u": u,
+            "d_near": d_near,
+            "v_rad_now": v_rad_now,
+            "heading_err": heading_err,
+            "target_heading_xy": target_heading_xy,
+            "lateral_pass_mps": lateral_pass_mps,
+            "nearest_pos": nearest_pos,
+            "nearest_cid": nearest_cid,
+            "c_vel": c_vel,
+            "dxy_near": dxy_near,
+            "alt_err_near": alt_err_near,
+            "opening_mps": max(0.0, float(-v_rad_now)),
+        }
 
     def _clip_to_box(self, p: np.ndarray) -> np.ndarray:
         return np.clip(
@@ -470,6 +688,157 @@ class DogfightEnv(MultiAgentEnv):
         else:
             self.red_master = ""
 
+    def apply_external_deaths(self, drone_ids: list[str], record_events: bool = True) -> None:
+        """
+        Apply out-of-band kills (e.g. paused/manual kill from server) and update
+        death-related invariants that are normally handled in step():
+        - zero lifetime/velocity
+        - prune dead enemy tracks
+        - master succession
+        """
+        if not drone_ids:
+            return
+        killed_now: list[str] = []
+        for aid in drone_ids:
+            if aid not in self.lifetimes:
+                continue
+            if not self._is_alive(aid):
+                continue
+            self.lifetimes[aid] = 0.0
+            self.velocities[aid] = np.zeros(3, dtype=np.float32)
+            killed_now.append(aid)
+        if not killed_now:
+            return
+        # Keep intel/known-track state consistent for immediate UI snapshots.
+        self._prune_dead_enemy_tracks()
+        # Ensure dead masters are replaced immediately (without waiting for next step()).
+        if self.blue_master and not self._is_alive(self.blue_master):
+            old_master = self.blue_master
+            self._promote_master("blue")
+            if record_events and self.blue_master and self.blue_master != old_master:
+                self._step_events.append({"type": "master_change", "team": "blue", "new_master": self.blue_master})
+        if self.red_master and not self._is_alive(self.red_master):
+            old_master = self.red_master
+            self._promote_master("red")
+            if record_events and self.red_master and self.red_master != old_master:
+                self._step_events.append({"type": "master_change", "team": "red", "new_master": self.red_master})
+
+        snap = self._termination_snapshot()
+        self._finalize_episode_outcome(snap, rewards=None)
+
+    def _termination_snapshot(self) -> _EpisodeTermSnapshot:
+        blue_alive = sum(1 for a in self.blue_ids if self._is_alive(a))
+        red_alive = sum(1 for a in self.red_ids if self._is_alive(a))
+
+        convoy_success = False
+        if self._blue_cargo_ids:
+            for cid in self._blue_cargo_ids:
+                if not self._is_alive(cid):
+                    continue
+                gaxis = self._cargo_assigned_goal(cid)
+                if gaxis is None:
+                    continue
+                p = self.positions[cid]
+                if _horizontal_dist_xy(p, gaxis) <= self.CONVOY_TARGET_RADIUS:
+                    convoy_success = True
+                    break
+
+        blue_cargo_alive = sum(1 for cid in self._blue_cargo_ids if self._is_alive(cid))
+        has_convoy_objective = bool(self._blue_cargo_ids)
+        convoy_fail = (self._blue_cargo_ids and blue_cargo_alive == 0) or blue_alive == 0
+        red_eliminated = red_alive == 0
+        blue_eliminated = blue_alive == 0
+
+        done = (
+            self._step_count >= self.max_steps
+            or convoy_success
+            or convoy_fail
+            or red_eliminated
+            or (red_eliminated and not has_convoy_objective)
+            or blue_eliminated
+        )
+        return _EpisodeTermSnapshot(
+            convoy_success=convoy_success,
+            blue_alive=blue_alive,
+            red_alive=red_alive,
+            blue_cargo_alive=blue_cargo_alive,
+            has_convoy_objective=has_convoy_objective,
+            convoy_fail=convoy_fail,
+            red_eliminated=red_eliminated,
+            blue_eliminated=blue_eliminated,
+            done=done,
+        )
+
+    def _finalize_episode_outcome(
+        self, snap: _EpisodeTermSnapshot, rewards: dict[str, float] | None
+    ) -> None:
+        """Set _game_over / _winner from lifecycle flags. Optional rewards dict for RL terminal bonuses."""
+        if self._game_over or not snap.done:
+            return
+
+        convoy_success = snap.convoy_success
+        blue_alive = snap.blue_alive
+        red_alive = snap.red_alive
+        blue_cargo_alive = snap.blue_cargo_alive
+        has_convoy_objective = snap.has_convoy_objective
+        convoy_fail = snap.convoy_fail
+        red_eliminated = snap.red_eliminated
+        blue_eliminated = snap.blue_eliminated
+
+        def _red_ids_for_terminal_bonus() -> list[str]:
+            reds = [aid for aid in self.red_ids if self._is_alive(aid)]
+            if rewards is None:
+                return reds
+            return [aid for aid in reds if aid in rewards]
+
+        if convoy_success:
+            self._game_over = True
+            self._winner = "blue"
+            red_alive_ids = _red_ids_for_terminal_bonus()
+            if rewards is not None and red_alive_ids:
+                br_amt = (self.REWARD_RED_CARGO_ESCAPE_PENALTY / float(len(red_alive_ids))) * self.reward_scale
+                for aid in red_alive_ids:
+                    rewards[aid] += br_amt
+                    self._bump_reward_breakdown(aid, "on_blue_success_red", br_amt)
+        elif red_eliminated and not blue_eliminated and not convoy_success and not has_convoy_objective:
+            # Elimination win: must run before convoy_fail so escorts clearing the field
+            # after cargo loss still count as blue winning the engagement.
+            self._game_over = True
+            self._winner = "blue"
+        elif red_eliminated and not blue_eliminated and not convoy_success and has_convoy_objective:
+            # Reds wiped out before intercepting convoy.
+            self._game_over = True
+            self._winner = "blue"
+        elif blue_eliminated and red_eliminated:
+            self._game_over = True
+            self._winner = "draw"
+        elif convoy_fail and (blue_eliminated or blue_cargo_alive == 0) and not red_eliminated:
+            # Convoy / team eliminated while reds still live — red wins the episode.
+            self._game_over = True
+            self._winner = "red"
+            red_alive_ids = _red_ids_for_terminal_bonus()
+            if rewards is not None and red_alive_ids:
+                fr_amt = (self.REWARD_RED_INTERCEPT_SUCCESS / float(len(red_alive_ids))) * self.reward_scale
+                for aid in red_alive_ids:
+                    rewards[aid] += fr_amt
+                    self._bump_reward_breakdown(aid, "convoy_fail_red", fr_amt)
+        elif self._step_count >= self.max_steps and not convoy_success:
+            # Time-limit miss counts as convoy failure pressure:
+            # blue should learn to commit to the objective instead of orbiting.
+            self._game_over = True
+            if self._blue_cargo_ids:
+                self._winner = "red" if red_alive > 0 else "draw"
+            else:
+                # No convoy slot: treat horizon as a stalemate, not an automatic red win.
+                if blue_alive > 0 and red_alive > 0:
+                    self._winner = "draw"
+                elif blue_alive > 0:
+                    self._winner = "blue"
+                elif red_alive > 0:
+                    self._winner = "red"
+                else:
+                    self._winner = "draw"
+
     def _cargo_assigned_goal(self, cid: str) -> np.ndarray | None:
         ti = self._cargo_goal_idx.get(cid)
         if ti is None or ti < 0 or ti >= self.num_targets:
@@ -524,27 +893,33 @@ class DogfightEnv(MultiAgentEnv):
         fz = float(self.field_size_z)
         fs_xy = max(fx, fy)
         spawn_margin = fs_xy * 0.04
-        # Spawn teams in diagonally opposite quarters.
+        # Spawn teams in compact edge "mini quadrants" (25% x 25%) in opposite corners
+        # so starts are tighter while still leaving a large center separation gap.
+        mini_frac = 0.25
+        left_x_max = fx * mini_frac
+        right_x_min = fx * (1.0 - mini_frac)
+        low_y_max = fy * mini_frac
+        high_y_min = fy * (1.0 - mini_frac)
         # Randomize which diagonal to keep maps varied while preserving separation.
         use_primary_diag = bool(rng.integers(0, 2))
 
         def _quarter_xy(team: str) -> tuple[tuple[float, float], tuple[float, float]]:
             if use_primary_diag:
-                # blue: bottom-left quarter, red: top-right quarter
+                # blue: bottom-left mini quadrant, red: top-right mini quadrant
                 if team == "blue":
-                    x0, x1 = spawn_margin, (fx * 0.5) - spawn_margin
-                    y0, y1 = spawn_margin, (fy * 0.5) - spawn_margin
+                    x0, x1 = spawn_margin, left_x_max - spawn_margin
+                    y0, y1 = spawn_margin, low_y_max - spawn_margin
                 else:
-                    x0, x1 = (fx * 0.5) + spawn_margin, fx - spawn_margin
-                    y0, y1 = (fy * 0.5) + spawn_margin, fy - spawn_margin
+                    x0, x1 = right_x_min + spawn_margin, fx - spawn_margin
+                    y0, y1 = high_y_min + spawn_margin, fy - spawn_margin
             else:
-                # blue: top-left quarter, red: bottom-right quarter
+                # blue: top-left mini quadrant, red: bottom-right mini quadrant
                 if team == "blue":
-                    x0, x1 = spawn_margin, (fx * 0.5) - spawn_margin
-                    y0, y1 = (fy * 0.5) + spawn_margin, fy - spawn_margin
+                    x0, x1 = spawn_margin, left_x_max - spawn_margin
+                    y0, y1 = high_y_min + spawn_margin, fy - spawn_margin
                 else:
-                    x0, x1 = (fx * 0.5) + spawn_margin, fx - spawn_margin
-                    y0, y1 = spawn_margin, (fy * 0.5) - spawn_margin
+                    x0, x1 = right_x_min + spawn_margin, fx - spawn_margin
+                    y0, y1 = spawn_margin, low_y_max - spawn_margin
             # Keep ranges valid for small maps.
             if x1 <= x0:
                 x0, x1 = spawn_margin, max(spawn_margin + 1.0, fx - spawn_margin)
@@ -561,42 +936,63 @@ class DogfightEnv(MultiAgentEnv):
         margin_xy = max(5.0, float(self.CONVOY_TARGET_RADIUS))
         margin_z = max(8.0, float(BORDER_MARGIN_Z) * 0.05)
         min_sep = max(float(self._min_target_separation_m), margin_xy * 2)
-        placed: list[np.ndarray] = []
-        for _attempt in range(1000):
-            if len(placed) >= self.num_targets:
-                break
-            cand = np.array(
-                [
-                    float(rng.uniform(margin_xy, fx - margin_xy)),
-                    float(rng.uniform(margin_xy, fy - margin_xy)),
-                    float(rng.uniform(margin_z, fz - margin_z)),
-                ],
-                dtype=np.float32,
-            )
-            if not _target_allowed_xy(float(cand[0]), float(cand[1])):
-                continue
-            ok = all(_horizontal_dist_xy(cand, p) >= min_sep * 0.85 for p in placed)
-            if ok:
+        def _sample_targets(blue_cargo_positions_xy: list[np.ndarray]) -> list[np.ndarray]:
+            """
+            Sample objective targets. If cargo positions are provided, enforce that
+            each target is at least half the field edge away from every blue cargo.
+            """
+            min_target_from_blue = 0.5 * min(float(fx), float(fy))
+            placed: list[np.ndarray] = []
+            for _attempt in range(2000):
+                if len(placed) >= self.num_targets:
+                    break
+                cand = np.array(
+                    [
+                        float(rng.uniform(margin_xy, fx - margin_xy)),
+                        float(rng.uniform(margin_xy, fy - margin_xy)),
+                        float(rng.uniform(margin_z, fz - margin_z)),
+                    ],
+                    dtype=np.float32,
+                )
+                if not _target_allowed_xy(float(cand[0]), float(cand[1])):
+                    continue
+                if blue_cargo_positions_xy:
+                    far_enough = all(
+                        _horizontal_dist_xy(cand, bp) >= min_target_from_blue
+                        for bp in blue_cargo_positions_xy
+                    )
+                    if not far_enough:
+                        continue
+                ok = all(_horizontal_dist_xy(cand, p) >= min_sep * 0.85 for p in placed)
+                if ok:
+                    placed.append(cand)
+
+            fill_attempts = 0
+            while len(placed) < self.num_targets and fill_attempts < 8000:
+                fill_attempts += 1
+                cand = np.array(
+                    [
+                        float(rng.uniform(margin_xy, fx - margin_xy)),
+                        float(rng.uniform(margin_xy, fy - margin_xy)),
+                        float(rng.uniform(margin_z, fz - margin_z)),
+                    ],
+                    dtype=np.float32,
+                )
+                if not _target_allowed_xy(float(cand[0]), float(cand[1])):
+                    continue
+                if blue_cargo_positions_xy:
+                    far_enough = all(
+                        _horizontal_dist_xy(cand, bp) >= min_target_from_blue
+                        for bp in blue_cargo_positions_xy
+                    )
+                    if not far_enough:
+                        continue
                 placed.append(cand)
-        fill_attempts = 0
-        while len(placed) < self.num_targets and fill_attempts < 5000:
-            fill_attempts += 1
-            cand = np.array(
-                [
-                    float(rng.uniform(margin_xy, fx - margin_xy)),
-                    float(rng.uniform(margin_xy, fy - margin_xy)),
-                    float(rng.uniform(margin_z, fz - margin_z)),
-                ],
-                dtype=np.float32,
-            )
-            if not _target_allowed_xy(float(cand[0]), float(cand[1])):
-                continue
-            placed.append(cand)
-        if len(placed) < self.num_targets:
-            (rx0, rx1), (ry0, ry1) = _quarter_xy("red")
-            while len(placed) < self.num_targets:
-                placed.append(
-                    np.array(
+
+            if len(placed) < self.num_targets:
+                (rx0, rx1), (ry0, ry1) = _quarter_xy("red")
+                while len(placed) < self.num_targets:
+                    cand = np.array(
                         [
                             float(rng.uniform(rx0, rx1)),
                             float(rng.uniform(ry0, ry1)),
@@ -604,9 +1000,21 @@ class DogfightEnv(MultiAgentEnv):
                         ],
                         dtype=np.float32,
                     )
-                )
+                    if blue_cargo_positions_xy:
+                        far_enough = all(
+                            _horizontal_dist_xy(cand, bp) >= min_target_from_blue
+                            for bp in blue_cargo_positions_xy
+                        )
+                        if not far_enough:
+                            continue
+                    placed.append(cand)
+            return placed[: self.num_targets]
+
+        # Initial target sample; after cargo spawn we re-check against cargo distance
+        # requirement and resample if needed.
+        placed = _sample_targets([])
         self.target_positions[:] = 0.0
-        for i, p in enumerate(placed[: self.num_targets]):
+        for i, p in enumerate(placed):
             self.target_positions[i] = p
         self.target_pos = self.target_positions[0].copy()
 
@@ -675,8 +1083,20 @@ class DogfightEnv(MultiAgentEnv):
         _assign(self.blue_ids, blue_counts)
         _assign(self.red_ids, red_counts)
 
-        # Track blue cargo drones (convoy members).
+        # Track blue cargo drones (convoy members). Optionally deactivate a random
+        # subset each episode to vary convoy size during training.
         self._blue_cargo_ids = [aid for aid in self.blue_ids if self.drone_types.get(aid) == "cargo"]
+        active_blue_ids = set(self.blue_ids)
+        if self._random_blue_cargo_each_episode and self._blue_cargo_ids:
+            n_cargo_total = len(self._blue_cargo_ids)
+            lo = min(self._random_blue_cargo_min, n_cargo_total)
+            hi = min(self._random_blue_cargo_max, n_cargo_total)
+            if hi < lo:
+                hi = lo
+            active_n = int(rng.integers(lo, hi + 1))
+            chosen_idx = rng.choice(n_cargo_total, size=active_n, replace=False)
+            active_cargo = {self._blue_cargo_ids[int(i)] for i in np.atleast_1d(chosen_idx)}
+            active_blue_ids = set(active_cargo)
         self._cargo_goal_idx = {}
         for cid in self._blue_cargo_ids:
             self._cargo_goal_idx[cid] = int(rng.integers(0, self.num_targets))
@@ -694,6 +1114,9 @@ class DogfightEnv(MultiAgentEnv):
             self.velocities[aid] = np.zeros(3, dtype=np.float32)
             self.lifetimes[aid] = self.base_lifetime_sec
             self.ammo[aid] = MAX_AMMO if _can_fire(dtype) else 0
+            if aid in self.blue_ids and aid not in active_blue_ids:
+                self.lifetimes[aid] = 0.0
+                self.ammo[aid] = 0
             self.known_enemies[aid] = {}
             self.known_friendlies[aid] = {}
             self._last_heading[aid] = 0.0 if team == "blue" else np.pi
@@ -712,7 +1135,7 @@ class DogfightEnv(MultiAgentEnv):
                             uz = abs(float(to_goal[2])) / d3
                         else:
                             ux, uz = 1.0, 0.0
-                        max_by_xy = float(self.max_speed) / max(ux, 1e-6)
+                        max_by_xy = float(self._max_speed_for(aid)) / max(ux, 1e-6)
                         max_by_z = float(self.max_climb_m_s) / max(uz, 1e-6) if uz > 1e-6 else float("inf")
                         feasible_max = min(float(self.BLUE_SCRIPT_SPEED_MAX), max_by_xy, max_by_z)
                         feasible_max = max(float(self.BLUE_SCRIPT_SPEED_MIN), feasible_max)
@@ -721,6 +1144,48 @@ class DogfightEnv(MultiAgentEnv):
                     g2 = self._nearest_escort_goal_point(self.positions[aid])
                     if g2 is not None:
                         self._prev_target_dist[aid] = _dist(self.positions[aid], g2)
+
+        # Keep convoy list in sync with active (alive) blue cargo.
+        self._blue_cargo_ids = [cid for cid in self._blue_cargo_ids if self._is_alive(cid)]
+        blue_cargo_positions_xy = [self.positions[cid] for cid in self._blue_cargo_ids if self._is_alive(cid)]
+        min_target_from_blue = 0.5 * min(float(fx), float(fy))
+        if blue_cargo_positions_xy:
+            needs_resample = False
+            for i in range(self.num_targets):
+                tp = self.target_positions[i]
+                if any(_horizontal_dist_xy(tp, bp) < min_target_from_blue for bp in blue_cargo_positions_xy):
+                    needs_resample = True
+                    break
+            if needs_resample:
+                placed = _sample_targets(blue_cargo_positions_xy)
+                self.target_positions[:] = 0.0
+                for i, p in enumerate(placed):
+                    self.target_positions[i] = p
+                self.target_pos = self.target_positions[0].copy()
+
+        # Re-initialize cargo goal assignments and derived scripted-speed state
+        # after final target placement so training and simulation both respect
+        # the same target-distance constraints from blue cargo spawn.
+        self._cargo_goal_idx = {}
+        self._prev_target_dist = {}
+        self._blue_script_speed = {}
+        for cid in self._blue_cargo_ids:
+            self._cargo_goal_idx[cid] = int(rng.integers(0, self.num_targets))
+            nav = self._closest_on_assigned_cylinder(cid, self.positions[cid])
+            if nav is not None:
+                self._prev_target_dist[cid] = _dist(self.positions[cid], nav)
+                to_goal = nav - self.positions[cid]
+                d3 = float(np.linalg.norm(to_goal))
+                if d3 > 1e-6:
+                    ux = float(np.hypot(to_goal[0], to_goal[1])) / d3
+                    uz = abs(float(to_goal[2])) / d3
+                else:
+                    ux, uz = 1.0, 0.0
+                max_by_xy = float(self._max_speed_for(cid)) / max(ux, 1e-6)
+                max_by_z = float(self.max_climb_m_s) / max(uz, 1e-6) if uz > 1e-6 else float("inf")
+                feasible_max = min(float(self.BLUE_SCRIPT_SPEED_MAX), max_by_xy, max_by_z)
+                feasible_max = max(float(self.BLUE_SCRIPT_SPEED_MIN), feasible_max)
+                self._blue_script_speed[cid] = float(rng.uniform(self.BLUE_SCRIPT_SPEED_MIN, feasible_max))
 
         # Training curriculum: deactivate high-index reds (stable red_0.. order) per JSON file.
         active_red = len(self.red_ids)
@@ -737,6 +1202,7 @@ class DogfightEnv(MultiAgentEnv):
                 self.lifetimes[rid] = 0.0
                 self.velocities[rid] = np.zeros(3, dtype=np.float32)
                 self.ammo[rid] = 0
+        self._promote_master("blue")
         self._promote_master("red")
 
         self._cumulative_kills = {a: 0 for a in self.possible_agents}
@@ -753,14 +1219,23 @@ class DogfightEnv(MultiAgentEnv):
         # First observation should already include mesh-shared enemy tracks (not only after step 1).
         self._sync_shared_intel()
         self._prev_red_cargo_dist = {}
+        self._prev_red_focus_cargo = {}
+        self._prev_red_actions = {}
+        self._prev_red_target_u = {}
+        self._kpi_steps_total = 0
+        self._kpi_steps_cargo_in_range = 0
+        self._kpi_min_red_cargo_dist_sum = 0.0
+        self._kpi_min_red_cargo_dist_count = 0
         live_cargo = [cid for cid in self._blue_cargo_ids if self._is_alive(cid)]
         for rid in self.red_ids:
             if not self._is_alive(rid):
                 continue
             if live_cargo:
-                self._prev_red_cargo_dist[rid] = min(
-                    _dist(self.positions[rid], self.positions[cid]) for cid in live_cargo
-                )
+                myp = self.positions[rid]
+                nearest_cid = min(live_cargo, key=lambda cid: _dist(myp, self.positions[cid]))
+                nearest_pos = self.positions[nearest_cid]
+                self._prev_red_cargo_dist[rid] = _dist(myp, nearest_pos)
+                self._prev_red_focus_cargo[rid] = nearest_cid
             else:
                 self._prev_red_cargo_dist[rid] = 0.0
         self.agents = [a for a in self.red_ids if self._is_alive(a)]
@@ -802,7 +1277,7 @@ class DogfightEnv(MultiAgentEnv):
             if not _can_fire(self.drone_types[aid]):
                 continue
             fire_decision = float(action[3]) if len(action) > 3 else 0.0
-            if fire_decision <= 0.5 or self.ammo.get(aid, 0) <= 0:
+            if fire_decision <= self._fire_threshold_for(aid) or self.ammo.get(aid, 0) <= 0:
                 continue
             pos = self.positions[aid]
             can_take_shot = False
@@ -820,21 +1295,145 @@ class DogfightEnv(MultiAgentEnv):
                 firing_this_step.add(aid)
 
         # --- Movement (reds are policy-controlled; blues are scripted) ---
-        MAX_TURN_RAD = np.pi / 2
         STOPPED_THRESHOLD = 0.01
+        max_turn_rad = float(self.red_max_turn_rad_step)
+        live_cargo_for_control = [cid for cid in self._blue_cargo_ids if self._is_alive(cid)]
         for aid in self.red_ids:
             if not self._is_alive(aid):
                 continue
             action = action_dict.get(aid, np.zeros(4, dtype=np.float32))
-            if aid in firing_this_step:
-                self.velocities[aid] = np.zeros(3, dtype=np.float32)
-                continue
+            chase_s = self._red_chase_signals_for_live_cargo(aid, live_cargo_for_control)
+            if aid in firing_this_step and self.red_fire_stops_movement:
+                hold_still = True
+                if chase_s is not None:
+                    hold_still = (
+                        chase_s["v_rad_now"] >= float(self.red_fire_stop_min_closure_mps)
+                        and chase_s["heading_err"] <= float(self.red_fire_stop_max_heading_err)
+                    )
+                if hold_still:
+                    self.velocities[aid] = np.zeros(3, dtype=np.float32)
+                    continue
             speed_norm = float(np.clip(action[0], 0.0, 1.0))
             heading_norm = float(np.clip(action[1], -1.0, 1.0))
             climb_norm = float(np.clip(action[2], -1.0, 1.0)) if len(action) > 2 else 0.0
             if not (np.isfinite(speed_norm) and np.isfinite(heading_norm) and np.isfinite(climb_norm)):
                 speed_norm, heading_norm, climb_norm = 0.0, 0.0, 0.0
-            desired_speed = speed_norm * self.max_speed
+            prev_cmd = self._prev_red_actions.get(aid)
+            if prev_cmd is None:
+                prev_cmd = np.array([speed_norm, heading_norm, climb_norm], dtype=np.float32)
+            alpha = float(self.red_action_smoothing)
+            # Adaptive responsiveness: continuously reduce smoothing as urgency rises.
+            dxy_near = float("inf")
+            alt_err_near = 0.0
+            if chase_s is not None:
+                vec = chase_s["vec"]
+                u = chase_s["u"]
+                d_near = float(chase_s["d_near"])
+                v_rad_now = float(chase_s["v_rad_now"])
+                heading_err = float(chase_s["heading_err"])
+                dxy_near = float(chase_s["dxy_near"])
+                alt_err_near = float(chase_s["alt_err_near"])
+                c_vel = chase_s["c_vel"]
+                proximity_urgency = float(np.clip((4.0 * float(self.fire_range) - d_near) / max(1e-6, 4.0 * float(self.fire_range)), 0.0, 1.0))
+                # 1.0 when moving away fast, 0.0 when closing well.
+                closure_urgency = float(np.clip((1.2 - v_rad_now) / 2.4, 0.0, 1.0))
+                prev_u = self._prev_red_target_u.get(aid)
+                bearing_shift_urgency = 0.0
+                if prev_u is not None:
+                    dotp = float(np.clip(np.dot(prev_u, u), -1.0, 1.0))
+                    bearing_delta = float(math.acos(dotp))
+                    bearing_shift_urgency = float(
+                        np.clip(
+                            bearing_delta / max(float(self.red_bearing_shift_scale_rad), 1e-6),
+                            0.0,
+                            1.0,
+                        )
+                    )
+                self._prev_red_target_u[aid] = u.copy()
+                alt_urgency = float(np.clip(abs(float(vec[2])) / max(8.0, float(self.fire_range) * 0.35), 0.0, 1.0))
+                cargo_vel_urgency = float(
+                    np.clip(float(np.hypot(float(c_vel[0]), float(c_vel[1]))) / 20.0, 0.0, 1.0)
+                )
+                cross_track_urgency = float(
+                    np.clip(
+                        float(chase_s["lateral_pass_mps"])
+                        / max(float(self.red_cross_track_ref_mps), 1e-3),
+                        0.0,
+                        1.0,
+                    )
+                ) * float(self.red_cross_track_urgency_scale)
+                opening_boost = (
+                    float(
+                        np.clip(
+                            chase_s["opening_mps"]
+                            / max(float(self.red_pursuit_lead_opening_ref_mps), 1e-3),
+                            0.0,
+                            1.0,
+                        )
+                    )
+                    * float(self.red_chase_urgency_opening_boost_scale)
+                )
+                urgency = max(
+                    proximity_urgency,
+                    closure_urgency,
+                    heading_err,
+                    bearing_shift_urgency,
+                    alt_urgency,
+                    opening_boost,
+                    cross_track_urgency,
+                    0.52 * cargo_vel_urgency,
+                )
+                urgency_eff = float(
+                    np.clip(urgency * float(self.red_chase_urgency_alpha_gain), 0.0, 1.0)
+                )
+                urgent_alpha = float(self.red_action_smoothing_urgent)
+                alpha = float(np.clip(alpha - (alpha - urgent_alpha) * urgency_eff, urgent_alpha, alpha))
+            deadband = float(self.red_action_deadband)
+            if chase_s is not None:
+                he_db = float(chase_s["heading_err"])
+                db_scale = float(
+                    np.clip(
+                        1.0 - float(self.red_heading_deadband_shrink_gain) * he_db,
+                        float(self.red_heading_deadband_min_scale),
+                        1.0,
+                    )
+                )
+                deadband *= db_scale
+            deadband_climb = float(self.red_action_deadband_climb)
+            if abs(speed_norm - float(prev_cmd[0])) < deadband:
+                speed_norm = float(prev_cmd[0])
+            if abs(heading_norm - float(prev_cmd[1])) < deadband:
+                heading_norm = float(prev_cmd[1])
+            if abs(climb_norm - float(prev_cmd[2])) < deadband_climb:
+                climb_norm = float(prev_cmd[2])
+            skip_alt_terminal_caps = False
+            if chase_s is not None:
+                skip_alt_terminal_caps = (
+                    chase_s["heading_err"] >= float(self.red_alt_cap_skip_heading_err)
+                    or chase_s["v_rad_now"] <= float(self.red_alt_cap_skip_closure_mps)
+                )
+            close_alt_window = (
+                dxy_near <= float(self.red_close_altitude_align_dxy_m)
+                and alt_err_near >= float(self.red_close_altitude_align_err_m)
+                and not skip_alt_terminal_caps
+            )
+            if close_alt_window and live_cargo_for_control:
+                # Keep terminal geometry tight: reduce peel-away turn/speed and bias climb.
+                heading_cap = float(self.red_close_altitude_max_heading_norm)
+                heading_norm = float(np.clip(heading_norm, -heading_cap, heading_cap))
+                speed_norm = min(speed_norm, float(self.red_close_altitude_speed_cap_frac))
+                nearest_cid = min(live_cargo_for_control, key=lambda cid: _dist(self.positions[aid], self.positions[cid]))
+                nearest_pos = self.positions[nearest_cid]
+                climb_dir = 1.0 if nearest_pos[2] > self.positions[aid][2] else -1.0
+                climb_bias = float(np.clip(alt_err_near / max(20.0, float(self.fire_range) * 0.35), 0.3, 1.0))
+                climb_norm = float(np.clip(0.35 * climb_norm + 0.65 * climb_dir * climb_bias, -1.0, 1.0))
+            sm_speed = alpha * float(prev_cmd[0]) + (1.0 - alpha) * speed_norm
+            sm_heading = alpha * float(prev_cmd[1]) + (1.0 - alpha) * heading_norm
+            sm_climb = alpha * float(prev_cmd[2]) + (1.0 - alpha) * climb_norm
+            self._prev_red_actions[aid] = np.array([sm_speed, sm_heading, sm_climb], dtype=np.float32)
+            speed_cap = float(self._max_speed_for(aid))
+            speed_norm = max(sm_speed, float(self.red_min_speed_frac))
+            desired_speed = speed_norm * speed_cap
 
             v = self.velocities.get(aid, np.zeros(3, dtype=np.float32))
             vxy = np.array([v[0], v[1]], dtype=np.float32)
@@ -845,19 +1444,51 @@ class DogfightEnv(MultiAgentEnv):
             else:
                 cur_heading = self._last_heading.get(aid, 0.0)
 
-            delta = heading_norm * MAX_TURN_RAD
+            sm_heading_eff = float(sm_heading)
+            turn_mul = 1.0
+            if (
+                chase_s is not None
+                and self.red_turn_assist_enabled
+                and float(self.red_turn_assist_heading_err_span) > 1e-6
+            ):
+                th = float(chase_s["target_heading_xy"])
+                shortfall = _normalize_angle(th - cur_heading)
+                he_step = abs(shortfall) / math.pi
+                w_blend = float(
+                    np.clip(
+                        (he_step - float(self.red_turn_assist_heading_err_floor))
+                        / float(self.red_turn_assist_heading_err_span),
+                        0.0,
+                        1.0,
+                    )
+                )
+                pw = float(self.red_turn_assist_curve_power)
+                if abs(pw - 1.0) > 1e-6:
+                    w_blend = float(w_blend**pw)
+                assist_cmd = float(np.clip(shortfall / float(max_turn_rad), -1.0, 1.0))
+                sm_heading_eff = (1.0 - w_blend) * float(sm_heading) + w_blend * assist_cmd
+                turn_mul = float(
+                    np.clip(
+                        1.0 + float(self.red_turn_gain_heading_err_scale) * he_step,
+                        1.0,
+                        float(self.red_turn_gain_max_multiplier),
+                    )
+                )
+
+            delta = float(sm_heading_eff) * max_turn_rad * turn_mul
+            delta = float(np.clip(delta, -math.pi * 0.995, math.pi * 0.995))
             new_heading = _normalize_angle(cur_heading + delta)
-            max_dv = MAX_ACCEL * TIMESTEP_SEC
+            max_dv = float(self.red_max_accel) * TIMESTEP_SEC
             new_speed = float(
                 np.clip(
                     vnorm_xy + np.clip(desired_speed - vnorm_xy, -max_dv, max_dv),
                     0.0,
-                    self.max_speed,
+                    speed_cap,
                 )
             )
             vz = float(v[2])
-            desired_vz = climb_norm * self.max_climb_m_s
-            max_dvz = MAX_ACCEL * TIMESTEP_SEC
+            desired_vz = sm_climb * self.max_climb_m_s
+            max_dvz = float(self.red_max_accel) * TIMESTEP_SEC
             new_vz = float(
                 np.clip(
                     vz + np.clip(desired_vz - vz, -max_dvz, max_dvz),
@@ -895,8 +1526,9 @@ class DogfightEnv(MultiAgentEnv):
             speed = float(self._blue_script_speed.get(aid, self.BLUE_SCRIPT_SPEED_MIN))
             v = u * speed
             vxy = float(np.hypot(v[0], v[1]))
-            if vxy > float(self.max_speed):
-                s = float(self.max_speed) / max(vxy, 1e-6)
+            speed_cap = float(self._max_speed_for(aid))
+            if vxy > speed_cap:
+                s = speed_cap / max(vxy, 1e-6)
                 v[0] *= s
                 v[1] *= s
             v[2] = float(np.clip(v[2], -float(self.max_climb_m_s), float(self.max_climb_m_s)))
@@ -983,7 +1615,7 @@ class DogfightEnv(MultiAgentEnv):
             if action is None:
                 continue
             fire_decision = float(action[3]) if len(action) > 3 else 0.0
-            if fire_decision <= 0.5:
+            if fire_decision <= self._fire_threshold_for(aid):
                 continue
             if self.ammo[aid] <= 0:
                 continue
@@ -1141,7 +1773,7 @@ class DogfightEnv(MultiAgentEnv):
             self.velocities[vid] = np.zeros(3, dtype=np.float32)
             self._cumulative_deaths[vid] += 1
             if vid not in no_death_penalty_from_ram:
-                d_amt = self.REWARD_DEATH * self.reward_scale
+                d_amt = self.REWARD_RED_DEATH * self.reward_scale
                 if self._team_of(vid) == "red" and vid in rewards:
                     rewards[vid] += d_amt
                     self._bump_reward_breakdown(vid, "death", d_amt)
@@ -1174,116 +1806,82 @@ class DogfightEnv(MultiAgentEnv):
             if self.red_master and self.red_master != old_master:
                 self._step_events.append({"type": "master_change", "team": "red", "new_master": self.red_master})
 
-        # Red-only shaping: reward reducing distance to nearest live cargo.
+        # Red shaping: encourage 3D closure on nearest cargo + light in-range cue.
+        # Objective weight is still on sparse signals (cargo kill, convoy fail/success).
         live_cargo = [cid for cid in self._blue_cargo_ids if self._is_alive(cid)]
+
         for rid in self.red_ids:
             if not self._is_alive(rid) or rid not in rewards:
                 continue
             if not live_cargo:
                 self._prev_red_cargo_dist[rid] = 0.0
+                self._prev_red_focus_cargo.pop(rid, None)
                 continue
-            cur = min(_dist(self.positions[rid], self.positions[cid]) for cid in live_cargo)
-            prev = float(self._prev_red_cargo_dist.get(rid, cur))
-            delta = prev - cur
-            if delta > 1e-6:
-                amt = min(6.0, delta) * self.REWARD_RED_INTERCEPT_PROGRESS_PER_M * self.reward_scale
+            myp = self.positions[rid]
+            nearest_d = float("inf")
+            nearest_cid = None
+            for cid in live_cargo:
+                cpos = self.positions[cid]
+                d = _dist(myp, cpos)
+                if d < nearest_d:
+                    nearest_d = d
+                    nearest_cid = cid
+            if nearest_d == float("inf") or nearest_cid is None:
+                self._prev_red_cargo_dist[rid] = 0.0
+                self._prev_red_focus_cargo.pop(rid, None)
+                continue
+
+            cur = nearest_d
+            prev_focus = self._prev_red_focus_cargo.get(rid)
+            focus_changed = bool(prev_focus is not None and nearest_cid is not None and prev_focus != nearest_cid)
+            prev_dist = cur if focus_changed else float(self._prev_red_cargo_dist.get(rid, cur))
+            closure_m = prev_dist - cur
+
+            cap = float(self.RED_CLOSURE_PROGRESS_CAP_M)
+            if closure_m > 0:
+                amt = min(cap, closure_m) * self.REWARD_RED_INTERCEPT_PROGRESS_PER_M * self.reward_scale
             else:
-                amt = self.REWARD_RED_NO_INTERCEPT_PROGRESS * self.reward_scale
+                amt = float(self.REWARD_RED_NO_CLOSURE_STEP) * self.reward_scale
             rewards[rid] += amt
             self._bump_reward_breakdown(rid, "red_chase_blue", amt)
+
+            if self.min_fire_distance < cur <= float(self.fire_range):
+                ir = self.REWARD_RED_IN_RANGE_BONUS * self.reward_scale
+                rewards[rid] += ir
+                self._bump_reward_breakdown(rid, "red_chase_blue", ir)
+
             self._prev_red_cargo_dist[rid] = cur
+            self._prev_red_focus_cargo[rid] = nearest_cid
+
+        # Episode KPI accumulators (for training observability).
+        if live_cargo:
+            self._kpi_steps_total += 1
+            red_alive_ids = [rid for rid in self.red_ids if self._is_alive(rid)]
+            if red_alive_ids:
+                min_rc = float("inf")
+                in_range = False
+                for rid in red_alive_ids:
+                    rp = self.positions[rid]
+                    for cid in live_cargo:
+                        cp = self.positions[cid]
+                        d = _dist(rp, cp)
+                        if d < min_rc:
+                            min_rc = d
+                        if self.min_fire_distance < d <= self.fire_range:
+                            in_range = True
+                if min_rc < float("inf"):
+                    self._kpi_min_red_cargo_dist_sum += float(min_rc)
+                    self._kpi_min_red_cargo_dist_count += 1
+                if in_range:
+                    self._kpi_steps_cargo_in_range += 1
 
         # --- Convoy / blockade objective + termination ---
-        blue_alive = sum(1 for a in self.blue_ids if self._is_alive(a))
-        red_alive = sum(1 for a in self.red_ids if self._is_alive(a))
+        snap = self._termination_snapshot()
+        self._finalize_episode_outcome(snap, rewards)
 
-        convoy_success = False
-        arriving_cargo_id: str | None = None
-        if self._blue_cargo_ids:
-            for cid in self._blue_cargo_ids:
-                if not self._is_alive(cid):
-                    continue
-                gaxis = self._cargo_assigned_goal(cid)
-                if gaxis is None:
-                    continue
-                p = self.positions[cid]
-                # Convoy arrival is a 3D cylinder objective (XY radius, any altitude).
-                if _horizontal_dist_xy(p, gaxis) <= self.CONVOY_TARGET_RADIUS:
-                    convoy_success = True
-                    arriving_cargo_id = cid
-                    break
-
-        blue_cargo_alive = sum(1 for cid in self._blue_cargo_ids if self._is_alive(cid))
-        has_convoy_objective = bool(self._blue_cargo_ids)
-        convoy_fail = (self._blue_cargo_ids and blue_cargo_alive == 0) or blue_alive == 0
-        red_eliminated = red_alive == 0
-        blue_eliminated = blue_alive == 0
-
-        done = (
-            self._step_count >= self.max_steps
-            or convoy_success
-            or convoy_fail
-            or red_eliminated
-            or (red_eliminated and not has_convoy_objective)
-            or blue_eliminated
-        )
-
-        if convoy_success:
-            self._game_over = True
-            self._winner = "blue"
-            for aid in self.red_ids:
-                if not self._is_alive(aid) or aid not in rewards:
-                    continue
-                br_amt = self.REWARD_RED_CARGO_ESCAPE_PENALTY * self.reward_scale
-                rewards[aid] += br_amt
-                self._bump_reward_breakdown(aid, "on_blue_success_red", br_amt)
-        elif red_eliminated and not blue_eliminated and not convoy_success and not has_convoy_objective:
-            # Elimination win: must run before convoy_fail so escorts clearing the field
-            # after cargo loss still count as blue winning the engagement.
-            self._game_over = True
-            self._winner = "blue"
-        elif red_eliminated and not blue_eliminated and not convoy_success and has_convoy_objective:
-            # Reds wiped out before intercepting convoy.
-            self._game_over = True
-            self._winner = "blue"
-        elif blue_eliminated and red_eliminated:
-            self._game_over = True
-            self._winner = "draw"
-        elif convoy_fail and (blue_eliminated or blue_cargo_alive == 0) and not red_eliminated:
-            # Convoy / team eliminated while reds still live — red wins the episode.
-            self._game_over = True
-            self._winner = "red"
-            for aid in self.red_ids:
-                if not self._is_alive(aid) or aid not in rewards:
-                    continue
-                fr_amt = self.REWARD_RED_INTERCEPT_SUCCESS * self.reward_scale
-                rewards[aid] += fr_amt
-                self._bump_reward_breakdown(aid, "convoy_fail_red", fr_amt)
-        elif self._step_count >= self.max_steps and not convoy_success:
-            # Time-limit miss counts as convoy failure pressure:
-            # blue should learn to commit to the objective instead of orbiting.
-            self._game_over = True
-            if self._blue_cargo_ids:
-                self._winner = "red" if red_alive > 0 else "draw"
-            else:
-                # No convoy slot: treat horizon as a stalemate, not an automatic red win.
-                if blue_alive > 0 and red_alive > 0:
-                    self._winner = "draw"
-                elif blue_alive > 0:
-                    self._winner = "blue"
-                elif red_alive > 0:
-                    self._winner = "red"
-                else:
-                    self._winner = "draw"
-            # Convoy-fail shaping only when a convoy objective exists; otherwise the
-            # horizon is a neutral draw / survival outcome for deathmatch-style runs.
-            if self._blue_cargo_ids:
-                for aid in self.red_ids:
-                    if not self._is_alive(aid) or aid not in rewards:
-                        continue
-                    fr_amt = self.REWARD_RED_INTERCEPT_SUCCESS * self.reward_scale
-                    rewards[aid] += fr_amt
-                    self._bump_reward_breakdown(aid, "convoy_fail_red", fr_amt)
+        done = snap.done
+        convoy_success = snap.convoy_success
+        blue_cargo_alive = snap.blue_cargo_alive
 
         for aid, rew in rewards.items():
             self._cumulative_reward[aid] = self._cumulative_reward.get(aid, 0.0) + rew
@@ -1292,6 +1890,73 @@ class DogfightEnv(MultiAgentEnv):
         newly_dead = alive_at_step_start - alive_now
         terminateds: dict[str, bool] = {a: True for a in newly_dead}
         if done:
+            timeout_reached = bool(self._step_count >= self.max_steps and not convoy_success)
+            # Intercept semantics: convoy neutralized means no blue cargo remains alive.
+            cargo_intercepted = int(bool(self._blue_cargo_ids) and blue_cargo_alive == 0 and not convoy_success)
+            cargo_escaped = int(convoy_success)
+            red_kills = int(sum(self._cumulative_kills.get(a, 0) for a in self.red_ids))
+            blue_kills = int(sum(self._cumulative_kills.get(a, 0) for a in self.blue_ids))
+            bn = max(1, int(self.blue_team_size))
+            rn = max(1, int(self.red_team_size))
+            _base = float(self.base_lifetime_sec) or 1.0
+            _fracs = [
+                max(0.0, min(1.0, float(self.lifetimes.get(aid, 0.0)) / _base))
+                for aid in self.blue_ids
+            ]
+            _nb = len(_fracs)
+            _mean_frac = float(sum(_fracs) / _nb) if _nb > 0 else 0.0
+            blue_collective_energy_remaining = round(
+                float(max(0.0, min(1.0, _mean_frac))), 5
+            )
+            _red_fracs = [
+                max(0.0, min(1.0, float(self.lifetimes.get(aid, 0.0)) / _base))
+                for aid in self.red_ids
+            ]
+            _nr = len(_red_fracs)
+            _red_mean_frac = float(sum(_red_fracs) / _nr) if _nr > 0 else 0.0
+            red_collective_energy_remaining = round(
+                float(max(0.0, min(1.0, _red_mean_frac))), 5
+            )
+            kpi = {
+                "winner": self._winner,
+                "red_team_size": int(self.red_team_size),
+                "blue_team_size": int(self.blue_team_size),
+                "red_kills": red_kills,
+                "blue_kills": blue_kills,
+                "red_kills_blue_rate": round(
+                    min(1.0, float(red_kills) / float(bn)), 5
+                ),
+                "blue_kills_red_rate": round(
+                    min(1.0, float(blue_kills) / float(rn)), 5
+                ),
+                "red_kills_per_attacker": round(float(red_kills) / float(rn), 5),
+                "blue_collective_energy_remaining": round(float(blue_collective_energy_remaining), 5),
+                "red_collective_energy_remaining": round(float(red_collective_energy_remaining), 5),
+                "cargo_intercepted": cargo_intercepted,
+                "cargo_escaped": cargo_escaped,
+                "convoy_neutralized": bool(cargo_intercepted),
+                "red_eliminated": int(bool(snap.red_eliminated)),
+                "time_to_attacker_elim_steps": int(self._step_count)
+                if snap.red_eliminated
+                else None,
+                "timeout_reached": timeout_reached,
+                "time_to_intercept_steps": int(self._step_count) if cargo_intercepted else None,
+                "steps_total": int(self._step_count),
+                "cargo_in_range_fraction": (
+                    float(self._kpi_steps_cargo_in_range) / float(self._kpi_steps_total)
+                    if self._kpi_steps_total > 0 else 0.0
+                ),
+                "avg_min_red_cargo_dist": (
+                    float(self._kpi_min_red_cargo_dist_sum) / float(self._kpi_min_red_cargo_dist_count)
+                    if self._kpi_min_red_cargo_dist_count > 0 else float(self.field_size_diag)
+                ),
+            }
+            if self._kpi_log_path:
+                try:
+                    with open(self._kpi_log_path, "a") as f:
+                        f.write(json.dumps(kpi) + "\n")
+                except OSError:
+                    pass
             for aid in alive_now:
                 terminateds[aid] = True
             self.agents = []
@@ -1445,8 +2110,9 @@ class DogfightEnv(MultiAgentEnv):
             px = float(pos[0]) / fsx
             py = float(pos[1]) / fsy
             pz = float(pos[2]) / fsz
-            vx = float(vel[0]) / max(float(self.max_speed), 1e-6)
-            vy = float(vel[1]) / max(float(self.max_speed), 1e-6)
+            own_speed_cap = float(self._max_speed_for(aid))
+            vx = float(vel[0]) / max(own_speed_cap, 1e-6)
+            vy = float(vel[1]) / max(own_speed_cap, 1e-6)
             vz = float(vel[2]) / max(float(self.max_climb_m_s), 1e-6)
             min_border_xy = min(pos[0], self.field_size_x - pos[0], pos[1], self.field_size_y - pos[1])
             norm_border_xy = min(1.0, float(min_border_xy) / BORDER_MARGIN_XY)
@@ -1463,7 +2129,9 @@ class DogfightEnv(MultiAgentEnv):
             team_alive_ratio = team_alive / max(1, len(team_ids))
             enemy_alive_ratio = enemy_alive / max(1, len(enemy_ids))
 
-            # Blue cargo: relative offset to closest point on assigned cylinder axis (others: zeros).
+            # Blue cargo: relative offset to closest point on assigned cylinder axis.
+            # Red blockade: offset to nearest cargo (velocity-lead blended) so chase is anchored
+            # in fixed own_core indices (survives masking of global objective tail in the policy).
             rel_tx, rel_ty, rel_tz = 0.0, 0.0, 0.0
             if self._team_of(aid) == "blue" and dtype == "cargo":
                 nav = self._closest_on_assigned_cylinder(aid, pos)
@@ -1471,6 +2139,14 @@ class DogfightEnv(MultiAgentEnv):
                     rel_tx = np.clip((nav[0] - pos[0]) / fsx, -1.0, 1.0)
                     rel_ty = np.clip((nav[1] - pos[1]) / fsy, -1.0, 1.0)
                     rel_tz = np.clip((nav[2] - pos[2]) / fsz, -1.0, 1.0)
+            elif self._team_of(aid) == "red":
+                live_c = [cid for cid in self._blue_cargo_ids if self._is_alive(cid)]
+                rsig = self._red_chase_signals_for_live_cargo(aid, live_c)
+                if rsig is not None:
+                    cv = rsig["vec"]
+                    rel_tx = float(np.clip(float(cv[0]) / fsx, -1.0, 1.0))
+                    rel_ty = float(np.clip(float(cv[1]) / fsy, -1.0, 1.0))
+                    rel_tz = float(np.clip(float(cv[2]) / fsz, -1.0, 1.0))
 
             # Weapon range (meters) as a normalized distance all agents can use for planning.
             norm_fire_range_m = (
@@ -1540,7 +2216,11 @@ class DogfightEnv(MultiAgentEnv):
             known = self.known_enemies.get(aid, {})
             red_global = self._team_of(aid) == "red"
             rel_scale = float(self.field_size_diag) if red_global else float(self.camera_range)
-            for eid in sorted(enemy_ids):
+            enemies_ordered = sorted(
+                enemy_ids,
+                key=lambda e: _dist(pos, self.positions[e]) if self._is_alive(e) else float("inf"),
+            )
+            for eid in enemies_ordered:
                 if slot >= MAX_ENEMY_SLOTS:
                     break
                 if not self._is_alive(eid):
@@ -1644,6 +2324,9 @@ class DogfightEnv(MultiAgentEnv):
             "field_size_x": float(self.field_size_x),
             "field_size_y": float(self.field_size_y),
             "field_size_z": float(self.field_size_z),
+            "fire_range": float(self.fire_range),
+            "min_fire_distance": float(self.min_fire_distance),
+            "gun_cone_half_rad": float(self.gun_cone_half_rad),
             "positions": positions,
             "velocities": velocities,
             "energy": energy,

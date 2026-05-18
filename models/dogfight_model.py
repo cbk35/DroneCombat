@@ -17,11 +17,9 @@ from ray.rllib.models.torch.torch_modelv2 import TorchModelV2
 
 from env.dogfight_env import (
     OWN_DIM,
+    OWN_IDX_OBJECTIVE_TAIL_START,
     FRIENDLY_DIM,
     ENEMY_DIM,
-    OWN_IDX_TARGET_REL_X,
-    OWN_IDX_TARGET_REL_Y,
-    OWN_IDX_TARGET_REL_Z,
 )
 
 ENC_DIM = 32
@@ -34,7 +32,8 @@ class DogfightModel(TorchModelV2, nn.Module):
         nn.Module.__init__(self)
 
         cmc = (model_config or {}).get("custom_model_config") or {}
-        # Red policy: strip convoy target channels so the network cannot use them even if mis-set.
+        # Red policy: strip global objective-map tail only; keep own_core chase hints (cargo offset,
+        # norm_fire_range) which were incorrectly zeroed when masking from OWN_IDX_TARGET_REL_X.
         self._mask_convoy_target_features = bool(cmc.get("mask_convoy_target_features", False))
         # Upper bound on log_std halves zigzag from Gaussian sampling (training + rollout).
         # Typical RLlib default allows ~2.0 → very noisy actions; keep this low.
@@ -111,11 +110,9 @@ class DogfightModel(TorchModelV2, nn.Module):
         if emask.dim() == 1:
             emask = emask.unsqueeze(0)
 
-        if self._mask_convoy_target_features and own.shape[-1] > OWN_IDX_TARGET_REL_Z:
+        if self._mask_convoy_target_features and own.shape[-1] > OWN_IDX_OBJECTIVE_TAIL_START:
             own = own.clone()
-            own[..., OWN_IDX_TARGET_REL_X] = 0.0
-            own[..., OWN_IDX_TARGET_REL_Y] = 0.0
-            own[..., OWN_IDX_TARGET_REL_Z] = 0.0
+            own[..., OWN_IDX_OBJECTIVE_TAIL_START:] = 0.0
 
         friend_vec = self._attend(self._friend_enc, self._friend_query, own, friends, fmask)
         enemy_vec = self._attend(self._enemy_enc, self._enemy_query, own, enemies, emask)

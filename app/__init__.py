@@ -13,6 +13,8 @@ def create_app() -> Flask:
     global socketio
 
     app = Flask(__name__, static_folder="static", static_url_path="/static")
+    # Keep browser from running stale cached UI while iterating quickly.
+    app.config["SEND_FILE_MAX_AGE_DEFAULT"] = 0
     CORS(app)
 
     # Use threading mode for SocketIO so background tasks run in real threads.

@@ -47,6 +47,9 @@ class StandaloneDogfightPolicy:
         rllib_w = weights.get("weights", weights) if isinstance(weights, dict) else weights
 
         self.device = torch.device(device)
+        # Deterministic actions by default for stable simulation playback.
+        sample_actions = str(os.environ.get("SWARMCON_POLICY_SAMPLE_ACTIONS", "0")).strip().lower()
+        self._sample_actions = sample_actions in ("1", "true", "yes", "on")
         # [throttle, heading, climb, fire] → 4 dims → 8 outputs (mean+logstd)
         self._low = np.array([0.0, -1.0, -1.0, 0.0], dtype=np.float32)
         self._high = np.array([1.0, 1.0, 1.0, 1.0], dtype=np.float32)
@@ -103,8 +106,11 @@ class StandaloneDogfightPolicy:
             model = self._model_for(agent_id)
             logits, _ = model.forward({"obs": obs}, [], None)
             mean = logits[0, :4]
-            # forward() already clamps log_std; use as-is for sampling.
-            log_std = logits[0, 4:8]
-            std = torch.exp(log_std)
-            raw = torch.distributions.Normal(mean, std).rsample()
+            if self._sample_actions:
+                # Optional stochastic mode for parity experiments.
+                log_std = logits[0, 4:8]
+                std = torch.exp(log_std)
+                raw = torch.distributions.Normal(mean, std).rsample()
+            else:
+                raw = mean
             return _squash(raw, self._low, self._high)
